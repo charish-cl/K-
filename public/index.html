@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>转折观察台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">↗</span><div><strong>转折观察台</strong><small>MARKET STRUCTURE</small></div></div>
+      <div class="source"><span class="pulse"></span> 东方财富 · 30 分钟行情</div>
+    </header>
+    <nav class="tabs"><button type="button" class="tab active" data-tab="observe">转折观察台</button><button type="button" class="tab" data-tab="scan">扫描股市</button></nav>
+    <div id="tab-observe">
+    <section class="hero">
+      <div><p class="eyebrow">INTRADAY LENS</p><h1>把每一次转折<br><em>放大看清</em></h1><p class="intro">用均线与波段高低点，快速观察价格结构。</p></div>
+      <div class="controls">
+        <label>股票代码<input id="symbol" value="600519" maxlength="6" inputmode="numeric"></label>
+         <label>观察范围<select id="days"><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="180" selected>近 6 个月</option></select></label>
+        <button id="load">加载行情 <span>↗</span></button>
+      </div>
+    </section>
+    <section class="workspace"><aside class="watchlist"><div class="watchlist-head"><div><strong>我的自选</strong><span>本地缓存</span></div><button id="add-watch" type="button">加入 <b>+</b></button><button id="refresh-watch" type="button">刷新全部自选 <b>↻</b></button></div><div id="watch-items" class="watch-items"></div></aside><div class="dashboard">
+      <section class="quote-strip"><div><span class="label">当前标的</span><strong id="quote-name">贵州茅台 <i>600519</i></strong></div><div><span class="label">最新价格</span><strong id="last-price">--</strong><small id="change">--</small></div><div><span class="label">动态止损</span><strong id="stop-status" class="stop-status-text">--</strong></div><div><span class="label">数据更新时间</span><strong id="updated">--</strong></div><div class="legend"><span class="legend-up"></span> 上涨 <span class="legend-down"></span> 下跌</div></section>
+      <section class="chart-card"><div class="chart-head"><div><h2>30 分钟 K 线</h2><p id="range-text">正在准备数据...</p></div><div class="chart-tools"><label class="toggle"><input id="show-ma30" type="checkbox" checked><span class="switch"></span><b class="amber-line"></b> SMA 30</label><label class="toggle"><input id="show-ma150" type="checkbox" checked><span class="switch"></span><b class="blue-line"></b> SMA 150</label><label class="toggle"><input id="show-trades" type="checkbox" checked><span class="switch"></span><b class="trade-line"></b> 买卖点</label><label class="toggle"><input id="use-lower-low-n" type="checkbox"><span class="switch"></span> 新低 N 用30止损</label><label class="toggle alert-chart-toggle" title="当前股票出现策略买点时每天最多提醒一次"><input id="alert-buy" type="checkbox"><span class="switch"></span> 买点提醒</label><label class="toggle alert-sell-toggle" title="当前股票出现策略卖点（跌破前低/动态止损）时每天最多提醒一次；买入后勾选"><input id="alert-sell" type="checkbox"><span class="switch"></span> 卖点提醒</label><span class="level-key"><i class="high-key"></i> 前高 <i class="low-key"></i> 前低 <i class="stop-key"></i> 动态止损 <i class="far-key"></i> 远离 SMA150</span><button id="fullscreen-chart" class="chart-action" type="button">全屏</button></div></div><div id="chart"></div><div class="chart-foot"><span>数据源：免费行情聚合</span><span>文字 = 买入/卖出 · 黄色虚线 = 30 级别止损结构</span><span id="status">就绪</span></div></section>
+      <section class="trade-card"><div class="trade-head"><strong>策略交易记录</strong><span>点击记录，高亮对应买入和卖出点</span><b id="trade-summary">--</b></div><div id="trade-items" class="trade-items"></div><div class="portfolio-head"><span>自选组合收益</span><label>总资金 <input id="portfolio-total" type="number" min="0" step="1000" value="100000"> 元</label><button id="portfolio-auto" type="button">自动平均分配</button></div><div id="portfolio-summary" class="portfolio-summary"></div><div id="portfolio-items" class="portfolio-items"></div></section>
+      <section class="deviation-card"><div class="deviation-head"><div><strong>均线偏离度</strong><span>价格相对操作线的距离，圆弧内部不作为高低点</span></div><div class="deviation-values"><span><i class="dot amber-dot"></i> SMA30 <b id="dev30">--</b></span><span><i class="dot blue-dot"></i> SMA150 <b id="dev150">--</b></span></div></div><div id="deviation-chart"></div></section><section class="structure-card"><div class="structure-head"><div><strong>结构形状</strong><span>只观察高低点抬升、降低和 N 形状，不比较绝对价格</span></div><div class="structure-legend"><span><i class="dot amber-dot"></i> SMA30</span><span><i class="dot blue-dot"></i> SMA150</span></div></div><div id="structure-chart"></div></section>
+    </div></section>
+    </div>
+    <section id="tab-scan" hidden>
+      <section class="hero scan-hero">
+        <div><p class="eyebrow">MARKET SCANNER</p><h1>扫描全市场<br><em>找出策略强股</em></h1><p class="intro">对全市场 A 股逐只回测转折策略，筛选年化收益达标的个股，点击结果直达观察台深看。</p></div>
+        <div class="controls">
+          <label>区间收益阈值 %<input id="scan-min-annual" type="number" value="10" min="0" max="100" step="1"></label>
+          <label>回看范围<select id="scan-days"><option value="90">近 90 天</option><option value="180" selected>近 6 个月</option></select></label>
+          <button id="scan-start">开始扫描 <span>↗</span></button>
+        </div>
+        <div class="scan-boards">
+          <span class="scan-boards-label">板块</span>
+          <label class="board-toggle"><input type="checkbox" value="SH_MAIN" checked><span>沪主板</span></label>
+          <label class="board-toggle"><input type="checkbox" value="SZ_MAIN" checked><span>深主板</span></label>
+          <label class="board-toggle"><input type="checkbox" value="CHINEXT"><span>创业板</span></label>
+          <label class="board-toggle"><input type="checkbox" value="STAR"><span>科创板</span></label>
+          <label class="board-toggle"><input type="checkbox" value="BJ"><span>北交所</span></label>
+          <label class="board-toggle"><input type="checkbox" value="ETF"><span>ETF基金</span></label>
+        </div>
+      </section>
+      <section class="scan-card">
+        <div class="scan-head"><div><h2>扫描进度</h2><p id="scan-stats">尚未开始扫描，点击"开始扫描"运行全市场回测</p></div><b id="scan-found">0 只达标</b><label class="board-toggle leader-toggle"><input type="checkbox" id="leader-first" checked><span>龙头优先</span></label><button id="scan-add-watch" type="button" disabled>全部加入自选 <b>+</b></button></div>
+        <div class="scan-views"><button type="button" class="scan-view active" data-view="results">达标榜单</button><button type="button" class="scan-view" data-view="leaders">龙头名单</button></div>
+        <div class="scan-progress" id="scan-progress"><div id="scan-progress-bar"></div></div>
+        <div class="scan-table-wrap">
+          <table class="scan-table" id="scan-results-table"><thead><tr><th>#</th><th>股票</th><th>板块</th><th>行业</th><th>现价</th><th data-sort="changePct" class="sortable">涨跌</th><th data-sort="returnPct" class="sortable active">区间收益</th><th data-sort="winRate" class="sortable">胜率</th><th data-sort="wins" class="sortable">胜 / 负</th><th data-sort="tradeCount" class="sortable">交易数</th><th data-sort="bars" class="sortable">K线</th><th data-sort="lastBuyTime" class="sortable">最近买入</th></tr></thead><tbody id="scan-tbody"></tbody></table>
+          <table class="scan-table" id="scan-leaders-table" hidden><thead><tr><th>#</th><th>股票</th><th>行业</th><th>市值(亿)</th><th>现价</th><th data-sort="l-changePct" class="sortable">涨跌</th><th data-sort="l-returnPct" class="sortable">区间收益</th><th data-sort="l-winRate" class="sortable">胜率</th><th data-sort="l-wins" class="sortable">胜 / 负</th><th data-sort="l-tradeCount" class="sortable">交易数</th><th data-sort="l-lastBuyTime" class="sortable">最近买入</th></tr></thead><tbody id="leaders-tbody"></tbody></table>
+          <div id="scan-empty" class="scan-empty">还没有扫描结果</div>
+        </div>
+      </section>
+      <section class="scan-preview-card">
+        <div class="scan-preview-head"><div><strong id="scan-preview-name">K 线预览</strong><span>悬停上方列表中的股票行，这里用转折策略展示买卖点与高低点</span></div><div class="scan-preview-legend"><span><i class="dot amber-dot"></i> SMA30</span><span><i class="dot blue-dot"></i> SMA150</span><span><i class="dot trade-dot"></i> 买/卖点</span></div></div>
+        <div id="scan-preview-chart"></div>
+      </section>
+    </section>
+    <p class="notice">行情仅供研究参考，不构成投资建议。图表按行情源的标准 30 分钟 K 线时间显示，并统一使用北京时间。</p>
+  </main>
+  <script src="/lightweight-charts.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

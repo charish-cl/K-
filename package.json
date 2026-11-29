@@ -1,0 +1,17 @@
+{
+  "name": "stock-turning-point-chart",
+  "version": "1.0.0",
+  "private": true,
+  "description": "30-minute stock chart with moving averages and turning points",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "nodemailer": "^7.0.3"
+  }
+}
