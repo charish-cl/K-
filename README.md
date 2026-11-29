@@ -85,4 +85,14 @@ stock/
 - **邮件收不到**：检查 `.env` 中的 SMTP 配置；不支持授权码登录的邮箱换 163/QQ 企业邮箱
 - **行情源临时抽风**：内置重试与多通道备份，稍后重新扫描即可
 
+## GitHub Actions 部署提醒（无人值守）
+
+本地不开机也能收买卖点邮件：用 GitHub Actions 定时跑 `alerts-cron.js`。
+
+1. 仓库 Settings → Secrets and variables → Actions，添加（值同 `.env`）：
+   `ALERT_SMTP_HOST` / `ALERT_SMTP_PORT` / `ALERT_SMTP_SECURE` / `ALERT_SMTP_USER` / `ALERT_SMTP_PASS` / `ALERT_RECEIVER`
+2. 编辑 `alerts.json` 填订阅：`{ "buy": ["600519"], "sell": ["000001"] }`
+3. 推送到 GitHub。`.github/workflows/alerts.yml` 会在工作日北京时间 13:40 / 15:40 自动检查并邮件提醒，去重状态（`alerts-state.json`）由 workflow 自动提交回仓库，跨运行生效
+4. 也可在 Actions 页面手动 Run workflow 立即测试
+
 > 本工具数据来自公开行情源，仅供研究学习，不构成投资建议。信号不是买卖指令，请自行核对行情后独立决策。

@@ -1,0 +1,36 @@
+name: 股票买卖点提醒
+
+on:
+  schedule:
+    # UTC 时间；北京 = UTC+8。工作日（周一~五）收盘前后各检查一次。
+    # 05:40 UTC = 北京 13:40（午盘）；07:40 UTC = 北京 15:40（收盘后）。
+    - cron: '40 5,7 * * 1-5'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --omit=dev
+      - name: 运行提醒检查
+        run: node alerts-cron.js
+        env:
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_PORT: ${{ secrets.ALERT_SMTP_PORT }}
+          ALERT_SMTP_SECURE: ${{ secrets.ALERT_SMTP_SECURE }}
+          ALERT_SMTP_USER: ${{ secrets.ALERT_SMTP_USER }}
+          ALERT_SMTP_PASS: ${{ secrets.ALERT_SMTP_PASS }}
+          ALERT_RECEIVER: ${{ secrets.ALERT_RECEIVER }}
+      - name: 提交去重状态
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add alerts-state.json
+          git diff --cached --quiet || (git commit -m "更新提醒去重状态 $(date -u +'%F %H:%M') UTC" && git push)
