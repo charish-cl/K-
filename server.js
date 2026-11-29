@@ -4,7 +4,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import nodemailer from 'nodemailer';
-import { calculateSma, calculateBreakthroughs, calculateSignals, runStrategy } from './strategy-core.js';
+import { calculateSma, calculateBreakthroughs, calculateSignals, runStrategy, buildStopLine } from './strategy-core.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const port = Number(process.env.PORT || 3000);
@@ -47,36 +47,51 @@ async function checkStockAlert(symbol) {
   const sma150 = calculateSma(data, 150);
   const signals = calculateSignals(data, sma150);
   const strategy = runStrategy(data, signals, 1);
-  const since = Date.now() / 1000 - 86400000;
+  const since = Date.now() / 1000 - 2 * 86400;
+  // 只提醒最近两天（48 小时）内出现的信号；休市日不会补发更早的老信号。
   const today = chinaDate();
   const state = alertState.get(symbol) || {};
-  const sendAlert = async (direction, trade, extraText) => {
+  const name = result.name || symbol;
+  const lastClose = data.at(-1).close;
+  // 当前动态止损（策略仍持仓时随前低上移；用于邮件中提示当前防线）。
+  const stopLine = buildStopLine(data, strategy);
+  const dynamicStop = stopLine.points.at(-1)?.value ?? null;
+  const pct = (value, base) => base ? ((value - base) / base * 100).toFixed(1) : '--';
+  const sendAlert = async (direction, trade, body) => {
     if (!alertTransport || !process.env.ALERT_RECEIVER) return { symbol, sent: false, reason: 'smtp-not-configured' };
     const beijingTime = new Date(trade.time * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
     await alertTransport.sendMail({
       from: process.env.ALERT_SMTP_USER,
       to: process.env.ALERT_RECEIVER,
-      subject: `【股票${direction}提醒】${symbol} ${trade.pattern || trade.reason || ''}`,
-      text: `${symbol} 今天出现${direction}信号\n${extraText}\n时间：${beijingTime}`,
+      subject: `【股票${direction}提醒】${name}(${symbol}) ${trade.pattern || trade.reason || ''}`,
+      text: `${name}（${symbol}）最近两天出现${direction}信号\n${body}\n信号时间：${beijingTime}\n当前价格：${lastClose.toFixed(2)}\n（同方向每天最多提醒一次）`,
     });
     return { symbol, sent: true, reason: 'sent', direction };
   };
   const outcomes = [];
-  // 买点：策略今天执行的买入（含初始止损位与止损级别，方便下单时直接设置）。
+  // 买点：策略最近两天执行的买入（含初始止损位、当前动态止损与距离百分比，方便下单时直接设置）。
   if (buyOn) {
     const lastBuy = [...strategy.trades].reverse().find((trade) => trade.type === 'buy' && trade.time >= since);
     if (lastBuy && state.buyDate !== today) {
-      const outcome = await sendAlert('买入', lastBuy, `原因：${lastBuy.pattern}\n级别：${lastBuy.source}\n买入价：${lastBuy.price.toFixed(2)}\n初始止损：${lastBuy.initialStop?.toFixed?.(2) ?? '--'}（SMA${lastBuy.stopPeriod} 级别）`);
+      const body = [
+        `原因：${lastBuy.pattern}`,
+        `级别：${lastBuy.source}`,
+        `买入价：${lastBuy.price.toFixed(2)}`,
+        `初始止损：${lastBuy.initialStop?.toFixed?.(2) ?? '--'}（SMA${lastBuy.stopPeriod} 级别，距买入价 ${pct(lastBuy.initialStop, lastBuy.price)}%）`,
+        dynamicStop ? `当前动态止损：${dynamicStop.toFixed(2)}（距现价 ${pct(dynamicStop, lastClose)}%，跌破即卖出）` : null,
+      ].filter(Boolean).join('\n');
+      const outcome = await sendAlert('买入', lastBuy, body);
       if (outcome.sent) { state.buyDate = today; state.buyTime = lastBuy.time; alertState.set(symbol, state); await saveAlertState(); }
       outcomes.push(outcome);
     }
   }
-  // 卖点：策略今天执行的卖出（主动跌破前低或动态止损），排除回测结束的强制平仓。
+  // 卖点：策略最近两天执行的卖出（主动跌破前低或动态止损），排除回测结束的强制平仓。
   if (sellOn) {
     const lastSell = [...strategy.trades].reverse().find((trade) => trade.type === 'sell' && trade.time >= since && !trade.forcedExit);
     if (lastSell && state.sellDate !== today) {
       const profitText = Number.isFinite(lastSell.returnPct) ? `本笔收益：${lastSell.returnPct.toFixed(2)}%\n` : '';
-      const outcome = await sendAlert('卖出', lastSell, `原因：${lastSell.reason}\n止损级别：SMA${lastSell.stopPeriod}\n卖出价：${lastSell.price.toFixed(2)}\n${profitText}`);
+      const stopText = dynamicStop ? `当前动态止损：${dynamicStop.toFixed(2)}（距现价 ${pct(dynamicStop, lastClose)}%）\n` : '';
+      const outcome = await sendAlert('卖出', lastSell, `原因：${lastSell.reason}\n止损级别：SMA${lastSell.stopPeriod}\n卖出价：${lastSell.price.toFixed(2)}\n${profitText}${stopText}`);
       if (outcome.sent) { state.sellDate = today; state.sellTime = lastSell.time; alertState.set(symbol, state); await saveAlertState(); }
       outcomes.push(outcome);
     }
@@ -228,7 +243,33 @@ const upstreamInFlight = new Map();
 const upstreamFreshUntil = new Map();
 const upstreamFreshTtl = 60 * 1000;
 
+// 增量拉取：缓存已覆盖请求范围时，只请求末根 K 线之后的新数据（东财 beg=末根日期，merge 去重）。
+async function fetchIncrementalKlines(symbol, lastTime) {
+  const secid = marketCode(symbol);
+  const begDate = new Date(lastTime * 1000).toISOString().slice(0, 10).replaceAll('-', '');
+  const endDate = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  const params = new URLSearchParams({ secid, klt: '30', fqt: '1', beg: begDate, end: endDate, lmt: '1000', fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61', ut: 'fa5fd1943c7b386f172d6893dbfba10b' });
+  return getKlines(`https://push2his.eastmoney.com/api/qt/stock/kline/get?${params}`);
+}
+
 async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
+  // 增量优先：缓存已覆盖请求范围时只拉新 K 线（日常更新从"半年全量"降为"当天几根"），失败自动回退全量。
+  if (cached?.data?.length && cacheCoversBegin(cached, Math.floor((Date.now() - days * 86400000) / 1000))) {
+    try {
+      const incremental = await fetchIncrementalKlines(symbol, cached.data.at(-1).time);
+      const fresh = incremental.filter((bar) => bar.time > cached.data.at(-1).time);
+      if (fresh.length) {
+        const merged = mergeKlines(cached.data, incremental);
+        const result = { ...cached, data: merged };
+        await writeCache(cacheKey, result);
+        upstreamFreshUntil.set(cacheKey, Date.now() + upstreamFreshTtl);
+        return result;
+      }
+      // 没有新数据（收盘后/周末）：末根已是最新，直接复用缓存。
+      upstreamFreshUntil.set(cacheKey, Date.now() + upstreamFreshTtl);
+      return cached;
+    } catch { /* 增量失败（限流/接口异常）走全量 */ }
+  }
   const secid = marketCode(symbol);
   const end = new Date();
   const begin = new Date(end.getTime() - days * 86400000);
@@ -510,9 +551,9 @@ function annualizedReturn(returnPct, spanDays) {
   return ((1 + returnPct / 100) ** (365 / spanDays) - 1) * 100;
 }
 
-// 对单只股票跑转折策略回测，达标返回统计行，否则返回 null。
+// 对单只股票跑转折策略回测并返回统计行（不做阈值过滤，由调用方筛选）。
 // 筛选标准是策略区间收益（按买卖点回测的直接收益），年化仅作参考字段。
-function evaluateStrategy(data, minReturn) {
+function evaluateStrategyRow(data) {
   if (!Array.isArray(data) || data.length < SCAN_MIN_BARS) return null;
   const spanDays = (data.at(-1).time - data[0].time) / 86400;
   if (spanDays < 60) return null;
@@ -520,9 +561,24 @@ function evaluateStrategy(data, minReturn) {
   const signals = calculateSignals(data, sma150);
   const strategy = runStrategy(data, signals, 1);
   if (strategy.trades.length < 2) return null;
-  if (strategy.returnPct < minReturn) return null;
   const lastBuy = [...strategy.trades].reverse().find((trade) => trade.type === 'buy') || null;
   return { annual: annualizedReturn(strategy.returnPct, spanDays), returnPct: strategy.returnPct, spanDays, wins: strategy.wins, losses: strategy.losses, tradeCount: strategy.trades.length, winRate: strategy.wins + strategy.losses > 0 ? Math.round((strategy.wins / (strategy.wins + strategy.losses)) * 1000) / 10 : 0, lastBuyTime: lastBuy?.time || 0, lastBuyPattern: lastBuy?.pattern || '' };
+}
+
+// 策略结果内存缓存：同一天数据（末根 K 线不变）重扫直接复用，不再读文件重算。
+// 勾选板块、调阈值都由前端本地过滤，服务端只按观察范围（days）真实重算。
+const strategyRowCache = new Map();
+// 无数据负缓存：行情源确认没有 30 分钟数据的股票（大量次新 ETF），短期内跳过避免每轮重复请求。
+const noDataUntil = new Map();
+const NODATA_TTL = 2 * 3600 * 1000;
+
+function getCachedStrategyRow(symbol, days, data) {
+  const lastTime = data.at(-1)?.time ?? 0;
+  const cached = strategyRowCache.get(symbol);
+  if (cached && cached.days === days && cached.lastTime === lastTime && cached.bars === data.length) return cached;
+  const entry = { days, lastTime, bars: data.length, row: evaluateStrategyRow(data), evaluatedAt: Date.now() };
+  strategyRowCache.set(symbol, entry);
+  return entry;
 }
 
 // 龙头名单：同一行业内总市值最大的股票即为该行业龙头（全市场口径，与扫描范围无关）。
@@ -573,19 +629,30 @@ function createScanJob(days, minReturn, boards, limit = 0) {
   };
   const dateText = (time) => new Date(time * 1000).toISOString().slice(0, 10);
   let leaderSet = new Set();
+  // 组装一行结果：策略行由内存缓存提供（同数据末根不重算），阈值过滤在这里做。
+  const buildRow = (item, result, data) => {
+    const entry = getCachedStrategyRow(item.code, days, data);
+    if (!entry.row || entry.row.returnPct < minReturn) return null;
+    return { code: item.code, name: result.name || item.name, board: item.board, price: item.price, changePct: item.changePct, industry: item.industry, leader: leaderSet.has(item.code), bars: data.length, ...entry.row };
+  };
   // 拉取并回测一只股票；数据不足时返回 'incomplete' 供二轮重试。
   const scanOne = async (item, expectedBars) => {
+    // 负缓存：行情源确认无数据的股票短期跳过，避免每轮扫描重复请求。
+    if ((noDataUntil.get(item.code) || 0) > Date.now()) return 'skip';
     const { result, beginTime } = await getSeries(item.code, days);
     // 扫描窗口与观察台一致：只回测观察范围内的 K 线。
     const data = result.data.filter((bar) => bar.time >= beginTime);
+    if (!data.length) { noDataUntil.set(item.code, Date.now() + NODATA_TTL); return 'skip'; }
     if (data.length < expectedBars * 0.7 && data[0]?.time > beginTime + 14 * 86400) {
       appendScanLog(`${item.code} ${result.source} ${data.length}根 [${dateText(data[0]?.time)}~${dateText(data.at(-1)?.time)}] 数据不完整→二轮重试`);
       return 'incomplete';
     }
-    const row = evaluateStrategy(data, minReturn);
-    appendScanLog(`${item.code} ${result.source} ${data.length}根 [${dateText(data[0]?.time)}~${dateText(data.at(-1)?.time)}] ${row ? `达标 区间${row.returnPct.toFixed(1)}%` : '未达标'}`);
+    const row = buildRow(item, result, data);
+    const cached = strategyRowCache.get(item.code);
+    const fromCache = cached && Date.now() - cached.evaluatedAt > 2000 ? '缓存' : '计算';
+    appendScanLog(`${item.code} ${result.source} ${data.length}根 [${dateText(data[0]?.time)}~${dateText(data.at(-1)?.time)}] ${row ? `达标 区间${row.returnPct.toFixed(1)}%` : '未达标'} (${fromCache})`);
     if (row) {
-      state.results.push({ code: item.code, name: result.name || item.name, board: item.board, price: item.price, changePct: item.changePct, industry: item.industry, leader: leaderSet.has(item.code), bars: data.length, ...row });
+      state.results.push(row);
       state.found = state.results.length;
     }
     return 'ok';
@@ -594,11 +661,12 @@ function createScanJob(days, minReturn, boards, limit = 0) {
     try {
       const universe = await fetchUniverse();
       leaderSet = buildLeaderSet(universe);
-      const targets = universe.filter((item) => boards.includes(item.board)).slice(0, limit > 0 ? limit : undefined);
+      // 全市场一次扫完，结果自带板块字段；板块勾选由前端本地过滤，切换板块零重扫。
+      const targets = universe.slice(0, limit > 0 ? limit : undefined);
       state.total = targets.length;
       const expectedBars = Math.round(days * 5.7);
       broadcast('start', { total: state.total, days, minReturn, boards });
-      appendScanLog(`===== 扫描开始: ${state.total} 只, 阈值 ${minReturn}%, 窗口 ${days} 天, 并发 ${SCAN_WORKERS} =====`);
+      appendScanLog(`===== 扫描开始: ${state.total} 只(全市场), 阈值 ${minReturn}%, 窗口 ${days} 天, 并发 ${SCAN_WORKERS} =====`);
       const incomplete = [];
       let cursor = 0;
       const workers = Array.from({ length: Math.min(SCAN_WORKERS, targets.length) }, () => (async () => {
@@ -608,7 +676,8 @@ function createScanJob(days, minReturn, boards, limit = 0) {
           if (index >= targets.length) return;
           const item = targets[index];
           try {
-            if ((await scanOne(item, expectedBars)) === 'incomplete') incomplete.push(item);
+            const outcome = await scanOne(item, expectedBars);
+            if (outcome === 'incomplete') incomplete.push(item);
           } catch { state.failed += 1; }
           state.done += 1;
           // 请求间节流，避免触发行情源限流。
@@ -628,12 +697,13 @@ function createScanJob(days, minReturn, boards, limit = 0) {
             // 强制重拉：清掉截断缓存与新鲜度标记。
             upstreamFreshUntil.delete(`series-${item.code}-30m`);
             try { await unlink(join(cacheDir, `series-${item.code}-30m.json`)); } catch {}
+            strategyRowCache.delete(item.code);
             const { result, beginTime } = await getSeries(item.code, days);
             const data = result.data.filter((bar) => bar.time >= beginTime);
-            const row = evaluateStrategy(data, minReturn);
+            const row = buildRow(item, result, data);
             appendScanLog(`[重试] ${item.code} ${result.source} ${data.length}根 [${dateText(data[0]?.time)}~${dateText(data.at(-1)?.time)}] ${row ? `达标 区间${row.returnPct.toFixed(1)}%` : data.length < SCAN_MIN_BARS ? '数据源确实不足' : '未达标'}`);
             if (row) {
-              state.results.push({ code: item.code, name: result.name || item.name, board: item.board, price: item.price, changePct: item.changePct, industry: item.industry, leader: leaderSet.has(item.code), bars: data.length, ...row });
+              state.results.push(row);
               state.found = state.results.length;
               broadcast('progress', { done: state.done, total: state.total, found: state.found, failed: state.failed, incomplete: 0, recent: state.results.slice(-5) });
             }
@@ -666,7 +736,7 @@ async function handleLeaders(url, response) {
     try {
       const { result, beginTime } = await getSeries(item.code, days);
       const data = result.data.filter((bar) => bar.time >= beginTime);
-      const row = evaluateStrategy(data, -1000);
+      const row = evaluateStrategyRow(data);
       return { ...base, bars: data.length, ...(row || {}) };
     } catch { return base; }
   }));
@@ -683,9 +753,8 @@ function handleScan(request, url, response) {
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 0), 0), 10000);
   const boards = (url.searchParams.get('boards') || '').split(',').map((b) => b.trim().toUpperCase()).filter((b) => ALL_BOARDS.includes(b));
   // 只有点击"开始扫描"（force）才创建/重启任务；普通连接只订阅现状，避免打开页面就误触发全市场扫描。
-  // 板块或观察范围与当前任务不一致时（用户改了勾选后刷新页面）自动按新参数重启，保证结果与勾选一致。
-  const sameBoards = activeScan && activeScan.state.boards && boards.length && boards.length === activeScan.state.boards.length && boards.every((b) => activeScan.state.boards.includes(b));
-  const mismatched = activeScan && boards.length && (!sameBoards || activeScan.state.days !== days);
+  // 板块勾选已改为前端本地过滤，服务端只在观察范围（days）变化时才真实重扫。
+  const mismatched = activeScan && activeScan.state.days !== days;
   if (force || mismatched) {
     if (activeScan?.state.running) activeScan.abort();
     activeScan = createScanJob(days, minReturn, boards, limit);

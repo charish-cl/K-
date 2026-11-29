@@ -37,8 +37,9 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .workspace { display: grid; grid-template-columns: 175px minmax(0, 1fr); gap: 16px; align-items: start; }
 .dashboard { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) 255px; gap: 12px; }
 .dashboard > .quote-strip { grid-column: 1 / -1; }
-.dashboard > .chart-card { grid-column: 1; grid-row: 2; margin-top: 0; }
-.dashboard > .trade-card { grid-column: 2; grid-row: 2; margin-top: 0; }
+.dashboard > .chart-card { grid-column: 1; grid-row: 2; margin-top: 0; align-self: start; }
+/* 交易卡片高度与 K 线卡片对齐（同款 clamp + 头脚 118px），超出部分卡内滚动，行高不再被拉长。 */
+.dashboard > .trade-card { grid-column: 2; grid-row: 2; margin-top: 0; align-self: start; position: sticky; top: 18px; max-height: calc(clamp(430px, 100vh - 430px, 760px) + 118px); overflow-y: auto; }
 .dashboard > .deviation-card { grid-column: 1 / -1; }
 .watchlist { position: sticky; top: 18px; padding: 14px 12px; background: #151b1e; border: 1px solid #293337; border-radius: 8px; }
 .watchlist-head { display: block; padding-bottom: 12px; border-bottom: 1px solid #293337; }
@@ -70,6 +71,35 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .stop-status-text i.near { color: #ff8790; }
 .stop-status-text.danger { color: #ff8790; }
 .stop-status-text.danger i { color: #ff8790; }
+/* 偏离度卡双栏：左侧偏离图 + 右侧持仓面板，填补原来的空白。 */
+.deviation-body { display: grid; grid-template-columns: minmax(0, 1fr) 265px; }
+.position-panel { border-left: 1px solid #293337; display: flex; flex-direction: column; min-height: 160px; }
+.position-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #293337; }
+.position-head strong { font-size: 12px; color: #d9e2e4; }
+.position-head span { display: block; color: #68767c; font-size: 10px; margin-top: 3px; }
+.position-items { display: grid; gap: 6px; padding: 10px; overflow-y: auto; max-height: 220px; }
+.position-row { display: flex; align-items: center; gap: 8px; border: 1px solid #334147; border-radius: 6px; background: #1b2428; padding: 6px 8px; }
+.position-row:hover { border-color: #5cc8a5; }
+.position-code { flex: 1; display: grid; gap: 3px; border: 0; background: transparent; cursor: pointer; text-align: left; }
+.position-code strong { color: #d7e1e3; font: 600 11px Manrope; }
+.position-code small { color: #7d8d93; font: 10px 'DM Mono', monospace; }
+.position-code small b { font-weight: 500; }
+.position-code .profit { color: var(--red); }
+.position-code .loss { color: var(--green); }
+.position-alert { display: flex; align-items: center; cursor: pointer; }
+.position-alert input { display: none; }
+.position-alert .switch { width: 25px; height: 14px; border: 1px solid #55646a; border-radius: 10px; position: relative; }
+.position-alert .switch:after { content: ''; position: absolute; width: 8px; height: 8px; top: 2px; left: 2px; border-radius: 50%; background: #68777d; transition: .15s; }
+.position-alert input:checked + .switch { background: #5c2830; border-color: #ef6c70; }
+.position-alert input:checked + .switch:after { left: 13px; background: #ef6c70; }
+.alert-bulk { display: flex; gap: 6px; margin-top: 8px; }
+.alert-bulk button { flex: 1; margin-top: 0; }
+#scan-search { width: 180px; border: 1px solid #354147; border-radius: 6px; padding: 7px 12px; color: #e9eff1; background: #1a2226; font: 600 12px Manrope; outline: none; }
+#scan-search:focus { border-color: #5fc9a5; }
+#scan-search::placeholder { color: #5f6c72; font-weight: 400; }
+#enable-all-buy-alert { color: #f3d36b; border-color: #8a6d2b; background: #241f12; }
+#enable-all-sell-alert { color: #ef8f92; border-color: #7a3d40; background: #241416; }
+@media (max-width: 900px) { .deviation-body { grid-template-columns: 1fr; } .position-panel { border-left: 0; border-top: 1px solid #293337; } }
 .watch-empty { color: #637178; font-size: 11px; }
 .label { display: block; color: #738087; font: 10px 'DM Mono', monospace; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 7px; }
 .quote-strip strong { font-size: 16px; }
@@ -77,7 +107,7 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .trade-head { display: flex; gap: 14px; align-items: center; padding: 13px 18px; border-bottom: 1px solid #293337; color: #7e8c92; font-size: 11px; }
 .trade-head strong { color: #d9e2e4; font-size: 13px; }
 .trade-head b { margin-left: auto; color: #8bd9bb; font: 11px 'DM Mono', monospace; }
-.trade-items { display: grid; gap: 8px; padding: 10px; max-height: 590px; overflow-y: auto; }
+.trade-items { display: grid; gap: 8px; padding: 10px; max-height: 300px; overflow-y: auto; }
 .portfolio-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 18px; border-top: 1px solid #293337; color: #9aa8ad; font-size: 11px; }
 .portfolio-head label { display: flex; align-items: center; gap: 5px; color: #819096; font: 10px 'DM Mono', monospace; }
 .portfolio-head input { width: 52px; padding: 4px; border: 1px solid #3a484e; border-radius: 4px; color: #e8edf3; background: #1a2226; font: 10px 'DM Mono', monospace; }
@@ -129,7 +159,7 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .chart-action:hover { color: #8bd9bb; border-color: #5cc8a5; }
 .chart-card:fullscreen { width: 100vw; height: 100vh; background: #151b1e; }
 .chart-card:fullscreen #chart { height: calc(100vh - 125px); }
-#chart { position: relative; width: 100%; height: 570px; }
+#chart { position: relative; width: 100%; height: clamp(430px, calc(100vh - 430px), 760px); }
 .far-region-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .far-region-box { position: absolute; border: 1px solid rgba(255, 255, 255, .9); background: rgba(255, 255, 255, .035); box-shadow: 0 0 0 1px rgba(255, 255, 255, .15); }
 .far-region-box.above { border-color: rgba(255, 255, 255, .95); }
