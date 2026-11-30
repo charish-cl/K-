@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdir, readFile, writeFile, appendFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, appendFile, unlink, readdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
@@ -260,14 +260,14 @@ async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
       const fresh = incremental.filter((bar) => bar.time > cached.data.at(-1).time);
       if (fresh.length) {
         const merged = mergeKlines(cached.data, incremental);
-        const result = { ...cached, data: merged };
+        const result = { ...cached, data: merged, incremental: true };
         await writeCache(cacheKey, result);
         upstreamFreshUntil.set(cacheKey, Date.now() + upstreamFreshTtl);
         return result;
       }
       // 没有新数据（收盘后/周末）：末根已是最新，直接复用缓存。
       upstreamFreshUntil.set(cacheKey, Date.now() + upstreamFreshTtl);
-      return cached;
+      return { ...cached, incremental: true };
     } catch { /* 增量失败（限流/接口异常）走全量 */ }
   }
   const secid = marketCode(symbol);
@@ -630,22 +630,24 @@ function createScanJob(days, minReturn, boards, limit = 0) {
   const dateText = (time) => new Date(time * 1000).toISOString().slice(0, 10);
   let leaderSet = new Set();
   // 组装一行结果：策略行由内存缓存提供（同数据末根不重算），阈值过滤在这里做。
+  // recentBuy：最近两天内出现的买点，前端标红提示。
   const buildRow = (item, result, data) => {
     const entry = getCachedStrategyRow(item.code, days, data);
     if (!entry.row || entry.row.returnPct < minReturn) return null;
-    return { code: item.code, name: result.name || item.name, board: item.board, price: item.price, changePct: item.changePct, industry: item.industry, leader: leaderSet.has(item.code), bars: data.length, ...entry.row };
+    return { code: item.code, name: result.name || item.name, board: item.board, price: item.price, changePct: item.changePct, industry: item.industry, leader: leaderSet.has(item.code), bars: data.length, recentBuy: entry.row.lastBuyTime > 0 && Date.now() / 1000 - entry.row.lastBuyTime <= 2 * 86400, ...entry.row };
   };
   // 拉取并回测一只股票；数据不足时返回 'incomplete' 供二轮重试。
+  // 返回 { status, incremental }：增量更新（每股几根新 K 线）时跳过请求节流，全量拉取才限速。
   const scanOne = async (item, expectedBars) => {
     // 负缓存：行情源确认无数据的股票短期跳过，避免每轮扫描重复请求。
-    if ((noDataUntil.get(item.code) || 0) > Date.now()) return 'skip';
+    if ((noDataUntil.get(item.code) || 0) > Date.now()) return { status: 'skip', incremental: true };
     const { result, beginTime } = await getSeries(item.code, days);
     // 扫描窗口与观察台一致：只回测观察范围内的 K 线。
     const data = result.data.filter((bar) => bar.time >= beginTime);
-    if (!data.length) { noDataUntil.set(item.code, Date.now() + NODATA_TTL); return 'skip'; }
+    if (!data.length) { noDataUntil.set(item.code, Date.now() + NODATA_TTL); return { status: 'skip', incremental: true }; }
     if (data.length < expectedBars * 0.7 && data[0]?.time > beginTime + 14 * 86400) {
       appendScanLog(`${item.code} ${result.source} ${data.length}根 [${dateText(data[0]?.time)}~${dateText(data.at(-1)?.time)}] 数据不完整→二轮重试`);
-      return 'incomplete';
+      return { status: 'incomplete', incremental: result.incremental === true };
     }
     const row = buildRow(item, result, data);
     const cached = strategyRowCache.get(item.code);
@@ -655,7 +657,7 @@ function createScanJob(days, minReturn, boards, limit = 0) {
       state.results.push(row);
       state.found = state.results.length;
     }
-    return 'ok';
+    return { status: 'ok', incremental: result.incremental === true };
   };
   (async () => {
     try {
@@ -737,7 +739,8 @@ async function handleLeaders(url, response) {
       const { result, beginTime } = await getSeries(item.code, days);
       const data = result.data.filter((bar) => bar.time >= beginTime);
       const row = evaluateStrategyRow(data);
-      return { ...base, bars: data.length, ...(row || {}) };
+      const recentBuy = row?.lastBuyTime > 0 && Date.now() / 1000 - row.lastBuyTime <= 2 * 86400;
+      return { ...base, bars: data.length, recentBuy, ...(row || {}) };
     } catch { return base; }
   }));
   rows.sort((a, b) => (b.returnPct ?? -9999) - (a.returnPct ?? -9999));

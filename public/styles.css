@@ -97,6 +97,14 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 #scan-search { width: 180px; border: 1px solid #354147; border-radius: 6px; padding: 7px 12px; color: #e9eff1; background: #1a2226; font: 600 12px Manrope; outline: none; }
 #scan-search:focus { border-color: #5fc9a5; }
 #scan-search::placeholder { color: #5f6c72; font-weight: 400; }
+/* 自选筛选切换：全部 / 有买点 / 持仓。 */
+.watch-filter { display: flex; gap: 4px; margin-top: 8px; }
+.watch-filter button { border: 1px solid #2c393e; border-radius: 5px; padding: 4px 10px; background: #1a2226; color: #829098; font: 600 10px Manrope; cursor: pointer; }
+.watch-filter button:hover { color: #b7c4c8; }
+.watch-filter button.active { border-color: #5cc8a5; background: #1d3833; color: #d9efe5; }
+.watch-filter button.active[data-filter="signal"] { border-color: #b33a46; background: #2a1d21; color: #ff9aa0; }
+.recent-toggle { border-color: #7a3d40; }
+.recent-toggle:has(input:checked) { border-color: #ef6c70; background: #2a1d21; color: #ff9aa0; }
 #enable-all-buy-alert { color: #f3d36b; border-color: #8a6d2b; background: #241f12; }
 #enable-all-sell-alert { color: #ef8f92; border-color: #7a3d40; background: #241416; }
 @media (max-width: 900px) { .deviation-body { grid-template-columns: 1fr; } .position-panel { border-left: 0; border-top: 1px solid #293337; } }
@@ -226,6 +234,13 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 tr.leader-row { background: #211f15; }
 tr.leader-row:hover { background: #2a2718; }
 tr.leader-row td.annual { color: #f3d36b; }
+/* 最近两天出现买点的行整体标红（与自选列表红点同语义）。 */
+tr.recent-buy-row { border: 1px solid #b33a46; background: #2a1d21; box-shadow: 0 0 0 1px #b33a4666; }
+tr.recent-buy-row:hover { background: #332026; }
+tr.recent-buy-row td strong { color: #ff9aa0; }
+tr.leader-row.recent-buy-row { background: #2e1d20; }
+tr.leader-row.recent-buy-row td.annual { color: #ff9aa0; }
+.scan-table .signal-dot { display: inline-block; width: 7px; height: 7px; margin: 0 6px 0 0; border-radius: 50%; background: #ff4350; box-shadow: 0 0 0 3px #ff435020; vertical-align: 1px; }
 .leader-toggle { margin: 0; }
 .scan-table th.sortable { cursor: pointer; user-select: none; }
 .scan-table th.sortable:hover { color: #b7c4c8; }

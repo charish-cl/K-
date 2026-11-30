@@ -105,15 +105,38 @@ async function restoreWatchlistFromServer() {
   } catch {}
 }
 
+// 自选筛选：全部 / 有买点（最近两天出现买入信号）/ 持仓（策略当前持有中）。
+let watchFilter = localStorage.getItem('stock-watch-filter') || 'all';
+function applyWatchFilterButtons() {
+  document.querySelectorAll('.watch-filter button').forEach((button) => button.classList.toggle('active', button.dataset.filter === watchFilter));
+}
+document.querySelectorAll('.watch-filter button').forEach((button) => {
+  button.addEventListener('click', () => { watchFilter = button.dataset.filter; localStorage.setItem('stock-watch-filter', watchFilter); applyWatchFilterButtons(); renderWatchlist(); });
+});
+
+// 持仓口径：策略当前持有中，或用户勾选了卖点提醒（买入后勾选即视为持仓）。
+function isPosition(code) {
+  return signalCache[code]?.holding === true || alertSellSubscriptions[code] === true;
+}
+
 function renderWatchlist() {
   const container = $('#watch-items');
   container.innerHTML = '';
-  if (!watchlist.length) {
-    container.innerHTML = '<span class="watch-empty">还没有收藏股票，输入代码后点击“加入自选”</span>';
+  // 按当前筛选口径过滤：有买点 = 最近两天买入信号；持仓 = 策略持有中或勾了卖点提醒。
+  const visible = watchlist.filter((code) => {
+    if (watchFilter === 'signal') return isRecentBuySignal(signalCache[code]);
+    if (watchFilter === 'holding') return isPosition(code);
+    return true;
+  });
+  if (!visible.length) {
+    const emptyText = watchFilter === 'signal' ? '最近两天没有出现买点的自选' : watchFilter === 'holding' ? '暂无持仓（勾选卖点提醒的股票会显示在这里）' : '还没有收藏股票，输入代码后点击“加入自选”';
+    container.innerHTML = `<span class="watch-empty">${emptyText}</span>`;
     syncWatchlistToServer();
     return;
   }
-  watchlist.forEach((code) => {
+  // 勾选了卖点提醒（持仓）的股票稳定置顶。
+  const sorted = [...visible].sort((a, b) => (alertSellSubscriptions[b] === true ? 1 : 0) - (alertSellSubscriptions[a] === true ? 1 : 0));
+  sorted.forEach((code) => {
     const item = document.createElement('div');
     const recent = isRecentBuySignal(signalCache[code]);
     item.className = `watch-item${$('#symbol').value.trim() === code ? ' active' : ''}${recent ? ' breakthrough' : ''}${alertSubscriptions[code] === true ? ' alert-enabled' : ''}`;
@@ -521,15 +544,16 @@ Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === tr
 Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell`).catch(() => {}); });
 // ---------------- 持仓面板与批量提醒 ----------------
 
-// 持仓面板：偏离度图右侧空白区，列出策略"持有中"的自选股，逐只勾选卖点提醒。
+// 持仓面板：偏离度图右侧空白区，列出持仓（策略持有中或勾选卖点提醒的），逐只勾选卖点提醒。
 function renderPositions() {
   const container = $('#position-items');
-  const positions = watchlist.map((code) => ({ code, state: signalCache[code] })).filter(({ state }) => state?.holding === true);
-  if (!positions.length) { container.innerHTML = '<div class="watch-empty">自选股中暂无持仓</div>'; return; }
+  const positions = watchlist.map((code) => ({ code, state: signalCache[code] })).filter(({ code }) => isPosition(code));
+  if (!positions.length) { container.innerHTML = '<div class="watch-empty">暂无持仓（勾选卖点提醒或策略买入后显示）</div>'; return; }
   container.innerHTML = positions.map(({ code, state }) => {
     const pct = state.holdingPct;
-    const pctText = pct === null || pct === undefined ? '--' : `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
-    const entryText = state.entryPrice ? format(state.entryPrice) : '--';
+    const hasStrategy = state.holding === true && state.entryPrice;
+    const pctText = hasStrategy && pct !== null && pct !== undefined ? `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%` : '--';
+    const entryText = hasStrategy ? format(state.entryPrice) : '标记';
     const checked = alertSellSubscriptions[code] === true ? ' checked' : '';
     return `<div class="position-row" data-code="${code}"><button class="position-code" type="button"><strong>${watchNames[code] || code}</strong><small>买 ${entryText} · <b class="${(pct ?? 0) >= 0 ? 'profit' : 'loss'}">${pctText}</b></small></button><label class="position-alert" title="卖点邮件提醒"><input type="checkbox" data-code="${code}"${checked}><span class="switch"></span></label></div>`;
   }).join('');
@@ -540,6 +564,7 @@ function renderPositions() {
     alertSellSubscriptions[code] = enabled;
     localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions));
     try { await fetch(`/api/alert-subscription?symbol=${code}&enabled=${enabled}&type=sell`); } catch { alertSellSubscriptions[code] = !enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); input.checked = !enabled; }
+    renderWatchlist();
   }));
 }
 
@@ -605,11 +630,18 @@ function selectedBoards() {
   return [...document.querySelectorAll('.scan-boards input:checked')].map((input) => input.value);
 }
 
+// 最近两天买点判定：优先用服务端 recentBuy 字段，旧缓存数据用 lastBuyTime 现算兜底。
+function isRecentBuyRow(row) {
+  if (row.recentBuy === true) return true;
+  return row.lastBuyTime > 0 && Date.now() / 1000 - row.lastBuyTime <= 2 * 86400;
+}
+
 function scanRowHtml(row, index) {
   const change = row.changePct === null || row.changePct === undefined ? '--' : `${row.changePct >= 0 ? '+' : ''}${row.changePct.toFixed(2)}%`;
   const winRate = row.winRate ?? (row.wins + row.losses > 0 ? Math.round((row.wins / (row.wins + row.losses)) * 1000) / 10 : 0);
   const rateClass = winRate >= 60 ? 'up' : winRate >= 40 ? '' : 'down';
-  return `<tr data-code="${row.code}" data-name="${row.name || ''}" class="${row.leader ? 'leader-row' : ''}"><td>${index + 1}</td><td><strong>${row.name || row.code}${row.leader ? '<i class="leader-badge">龙头</i>' : ''}</strong><small>${row.code}</small></td><td><i class="board-tag">${boardNames[row.board] || 'A股'}</i></td><td class="industry-cell">${row.industry || '--'}</td><td>${row.price ? row.price.toFixed(2) : '--'}</td><td class="${(row.changePct ?? 0) >= 0 ? 'up' : 'down'}">${change}</td><td class="annual">${row.returnPct.toFixed(1)}%</td><td class="${rateClass}">${winRate.toFixed(1)}%</td><td>${row.wins} / ${row.losses}</td><td>${row.tradeCount}</td><td>${row.bars || '--'}</td><td>${row.lastBuyTime ? beijingDateFormatter.format(new Date(row.lastBuyTime * 1000)) : '--'}</td></tr>`;
+  const hot = isRecentBuyRow(row);
+  return `<tr data-code="${row.code}" data-name="${row.name || ''}" class="${row.leader ? 'leader-row' : ''}${hot ? ' recent-buy-row' : ''}"><td>${index + 1}</td><td><strong>${row.name || row.code}${hot ? '<i class="signal-dot" title="最近两天出现买点"></i>' : ''}${row.leader ? '<i class="leader-badge">龙头</i>' : ''}</strong><small>${row.code}</small></td><td><i class="board-tag">${boardNames[row.board] || 'A股'}</i></td><td class="industry-cell">${row.industry || '--'}</td><td>${row.price ? row.price.toFixed(2) : '--'}</td><td class="${(row.changePct ?? 0) >= 0 ? 'up' : 'down'}">${change}</td><td class="annual">${row.returnPct.toFixed(1)}%</td><td class="${rateClass}">${winRate.toFixed(1)}%</td><td>${row.wins} / ${row.losses}</td><td>${row.tradeCount}</td><td>${row.bars || '--'}</td><td>${row.lastBuyTime ? beijingDateFormatter.format(new Date(row.lastBuyTime * 1000)) : '--'}</td></tr>`;
 }
 
 function renderScanTableHead() {
@@ -630,12 +662,13 @@ $('#scan-search').addEventListener('keydown', (event) => {
 });
 
 function renderScanResults() {
-  // 阈值、板块勾选、搜索关键字都在本地过滤：调数字、勾选板块即时生效，不重新扫描。
+  // 阈值、板块勾选、搜索关键字、仅最近买点都在本地过滤：调数字、勾选板块即时生效，不重新扫描。
   const threshold = Number($('#scan-min-annual').value) || 0;
   const boards = selectedBoards();
   const term = scanSearchTerm();
+  const onlyRecent = $('#only-recent-buy').checked;
   const field = scanSortFields[scanSort.key] || scanSortFields.returnPct;
-  let rows = scanResults.filter((row) => boards.includes(row.board) && (row.returnPct ?? 0) >= threshold && matchesSearch(row, term));
+  let rows = scanResults.filter((row) => boards.includes(row.board) && (row.returnPct ?? 0) >= threshold && matchesSearch(row, term) && (!onlyRecent || isRecentBuyRow(row)));
   rows.sort((a, b) => (scanSort.asc ? field(a) - field(b) : field(b) - field(a)));
   // 龙头优先叠加：稳定排序保持组内原顺序，龙头整体置顶。
   if ($('#leader-first').checked) rows = [...rows.filter((row) => row.leader), ...rows.filter((row) => !row.leader)];
@@ -686,13 +719,15 @@ function leaderRowHtml(row, index) {
   const winRate = row.winRate ?? (row.wins + row.losses > 0 ? Math.round((row.wins / (row.wins + row.losses)) * 1000) / 10 : 0);
   const rateClass = winRate >= 60 ? 'up' : winRate >= 40 ? '' : 'down';
   const hasStrategy = row.returnPct !== undefined;
-  return `<tr data-code="${row.code}" data-name="${row.name || ''}" class="leader-row"><td>${index + 1}</td><td><strong>${row.name || row.code}<i class="leader-badge">龙头</i></strong><small>${row.code}</small></td><td class="industry-cell">${row.industry || '--'}</td><td>${row.marketCap ? (row.marketCap / 1e8).toFixed(0) : '--'}</td><td>${row.price ? row.price.toFixed(2) : '--'}</td><td class="${(row.changePct ?? 0) >= 0 ? 'up' : 'down'}">${change}</td><td class="annual">${hasStrategy ? row.returnPct.toFixed(1) + '%' : '--'}</td><td class="${rateClass}">${hasStrategy ? winRate.toFixed(1) + '%' : '--'}</td><td>${hasStrategy ? `${row.wins} / ${row.losses}` : '--'}</td><td>${row.tradeCount ?? '--'}</td><td>${row.lastBuyTime ? beijingDateFormatter.format(new Date(row.lastBuyTime * 1000)) : '--'}</td></tr>`;
+  const hot = isRecentBuyRow(row);
+  return `<tr data-code="${row.code}" data-name="${row.name || ''}" class="leader-row${hot ? ' recent-buy-row' : ''}"><td>${index + 1}</td><td><strong>${row.name || row.code}${hot ? '<i class="signal-dot" title="最近两天出现买点"></i>' : ''}<i class="leader-badge">龙头</i></strong><small>${row.code}</small></td><td class="industry-cell">${row.industry || '--'}</td><td>${row.marketCap ? (row.marketCap / 1e8).toFixed(0) : '--'}</td><td>${row.price ? row.price.toFixed(2) : '--'}</td><td class="${(row.changePct ?? 0) >= 0 ? 'up' : 'down'}">${change}</td><td class="annual">${hasStrategy ? row.returnPct.toFixed(1) + '%' : '--'}</td><td class="${rateClass}">${hasStrategy ? winRate.toFixed(1) + '%' : '--'}</td><td>${hasStrategy ? `${row.wins} / ${row.losses}` : '--'}</td><td>${row.tradeCount ?? '--'}</td><td>${row.lastBuyTime ? beijingDateFormatter.format(new Date(row.lastBuyTime * 1000)) : '--'}</td></tr>`;
 }
 
 function renderLeaders() {
   const field = leaderSortFields[leaderSort.key] || leaderSortFields.returnPct;
   const term = scanSearchTerm();
-  const rows = [...leadersData].filter((row) => matchesSearch(row, term)).sort((a, b) => (leaderSort.asc ? field(a) - field(b) : field(b) - field(a)));
+  const onlyRecent = $('#only-recent-buy')?.checked;
+  const rows = [...leadersData].filter((row) => matchesSearch(row, term) && (!onlyRecent || isRecentBuyRow(row))).sort((a, b) => (leaderSort.asc ? field(a) - field(b) : field(b) - field(a)));
   $('#leaders-tbody').innerHTML = rows.map(leaderRowHtml).join('');
   $('#scan-empty').style.display = 'leaders' in window && window.scanView === 'leaders' && !rows.length ? 'block' : 'none';
   document.querySelectorAll('#scan-leaders-table th[data-sort]').forEach((th) => {
@@ -757,7 +792,9 @@ document.querySelectorAll('.scan-boards input').forEach((input) => {
     renderScanResults();
   });
 });
+$('#only-recent-buy').addEventListener('change', () => { renderScanResults(); renderLeaders(); });
 $('#scan-days').addEventListener('change', () => startScan(true));
+applyWatchFilterButtons();
 
 // 扫描结果一键全部加入自选：之后切到观察台就能长期跟踪。
 $('#scan-add-watch').addEventListener('click', () => {
