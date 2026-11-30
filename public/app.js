@@ -68,11 +68,49 @@ function isRecentBuySignal(signal) {
   return ageSeconds >= 0 && ageSeconds <= signalHighlightDays * 86400;
 }
 
+// ---------------- 自选/订阅/组合配置：服务端持久化（watchlist.json 随仓库提交备份） ----------------
+
+let watchlistSyncTimer = null;
+// 自选、订阅、组合资金变化后自动同步到服务端文件；去抖避免连点多次写盘。
+function syncWatchlistToServer() {
+  clearTimeout(watchlistSyncTimer);
+  watchlistSyncTimer = setTimeout(() => {
+    fetch('/api/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ watchlist, watchNames, alertSubscriptions, alertSellSubscriptions, portfolioWeights, portfolioTotal }),
+    }).catch(() => {});
+  }, 800);
+}
+
+// 启动时从服务端恢复（换浏览器/机器也能拿回自选），服务端没有时保留本地 localStorage。
+async function restoreWatchlistFromServer() {
+  try {
+    const response = await fetch('/api/watchlist');
+    if (!response.ok) return;
+    const saved = await response.json();
+    if (!saved?.savedAt || !Array.isArray(saved.watchlist) || !saved.watchlist.length) return;
+    watchlist = saved.watchlist.filter((code) => /^\d{6}$/.test(code));
+    watchNames = { ...watchNames, ...(saved.watchNames || {}) };
+    alertSubscriptions = saved.alertSubscriptions || {};
+    alertSellSubscriptions = saved.alertSellSubscriptions || {};
+    portfolioWeights = saved.portfolioWeights || {};
+    if (Number.isFinite(Number(saved.portfolioTotal))) portfolioTotal = Number(saved.portfolioTotal);
+    localStorage.setItem(watchStorageKey, JSON.stringify(watchlist));
+    localStorage.setItem(watchNamesKey, JSON.stringify(watchNames));
+    localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions));
+    localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions));
+    localStorage.setItem(portfolioWeightsKey, JSON.stringify(portfolioWeights));
+    localStorage.setItem(portfolioTotalKey, String(portfolioTotal));
+  } catch {}
+}
+
 function renderWatchlist() {
   const container = $('#watch-items');
   container.innerHTML = '';
   if (!watchlist.length) {
     container.innerHTML = '<span class="watch-empty">还没有收藏股票，输入代码后点击“加入自选”</span>';
+    syncWatchlistToServer();
     return;
   }
   watchlist.forEach((code) => {
@@ -84,6 +122,7 @@ function renderWatchlist() {
     item.querySelector('.watch-remove').addEventListener('click', () => { watchlist = watchlist.filter((itemCode) => itemCode !== code); localStorage.setItem(watchStorageKey, JSON.stringify(watchlist)); renderWatchlist(); });
     container.appendChild(item);
   });
+  syncWatchlistToServer();
 }
 
 function addToWatchlist() {
@@ -281,6 +320,7 @@ function renderPortfolioSummary() {
   const profitAmount = portfolioTotal * portfolioReturn / 100;
   $('#portfolio-summary').innerHTML = `<span>总资金 <b>${portfolioTotal.toFixed(0)}元</b></span><span>已配置 <b>${customTotal.toFixed(0)}元</b></span><strong class="${portfolioReturn >= 0 ? 'profit' : 'loss'}">组合 ${profitAmount >= 0 ? '+' : ''}${profitAmount.toFixed(0)}元 · ${portfolioReturn >= 0 ? '+' : ''}${portfolioReturn.toFixed(2)}%</strong>`;
   container.querySelectorAll('.portfolio-weight').forEach((input) => input.addEventListener('change', () => { const code = input.dataset.code; const value = Number(input.value); if (value > 0) portfolioWeights[code] = value; else delete portfolioWeights[code]; localStorage.setItem(portfolioWeightsKey, JSON.stringify(portfolioWeights)); renderPortfolioSummary(); }));
+  syncWatchlistToServer();
 }
 
 function drawDefenseLines(ctx, period, levels, visible, data) {
@@ -473,7 +513,9 @@ window.addEventListener('popstate', (event) => {
 if (new URLSearchParams(location.search).get('symbol')) $('#symbol').value = new URLSearchParams(location.search).get('symbol');
 try { history.replaceState({ symbol: $('#symbol').value.trim() }, '', `/?symbol=${$('#symbol').value.trim()}`); } catch {}
 
-$('#load').addEventListener('click', load); $('#add-watch').addEventListener('click', addToWatchlist); $('#refresh-watch').addEventListener('click', () => refreshWatchSignals(true)); $('#fullscreen-chart').addEventListener('click', toggleChartFullscreen); $('#use-lower-low-n').addEventListener('change', load); $('#symbol').addEventListener('keydown', (event) => { if (event.key === 'Enter') load(); }); renderWatchlist(); load().then(() => refreshWatchSignals(false));
+$('#load').addEventListener('click', load); $('#add-watch').addEventListener('click', addToWatchlist); $('#refresh-watch').addEventListener('click', () => refreshWatchSignals(true)); $('#fullscreen-chart').addEventListener('click', toggleChartFullscreen); $('#use-lower-low-n').addEventListener('change', load); $('#symbol').addEventListener('keydown', (event) => { if (event.key === 'Enter') load(); });
+// 先从服务端恢复自选（换设备也能拿回），再渲染并加载行情。
+restoreWatchlistFromServer().finally(() => { renderWatchlist(); load().then(() => refreshWatchSignals(false)); });
 // 提醒订阅只在启动时同步一次到服务器，renderWatchlist 不再重复请求。
 Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === true).forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=buy`).catch(() => {}); });
 Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell`).catch(() => {}); });

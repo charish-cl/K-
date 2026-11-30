@@ -788,12 +788,40 @@ function handleScan(request, url, response) {
   request.on('close', cleanup);
 }
 
+// 自选股/订阅/组合配置持久化到仓库根目录 watchlist.json，随 git 提交备份与跨设备同步。
+const watchlistFile = join(root, 'watchlist.json');
+
+function readBodyJson(request) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch (error) { reject(new Error('配置内容格式错误')); } });
+    request.on('error', reject);
+  });
+}
+
+async function handleWatchlist(request, response) {
+  if (request.method === 'POST') {
+    const body = await readBodyJson(request);
+    if (!Array.isArray(body.watchlist)) throw new Error('自选列表格式错误');
+    await writeFile(watchlistFile, JSON.stringify({ savedAt: Date.now(), watchlist: body.watchlist, watchNames: body.watchNames || {}, alertSubscriptions: body.alertSubscriptions || {}, alertSellSubscriptions: body.alertSellSubscriptions || {}, portfolioWeights: body.portfolioWeights || {}, portfolioTotal: Number(body.portfolioTotal) || 100000 }, null, 2), 'utf8');
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  let saved = null;
+  try { saved = JSON.parse(await readFile(watchlistFile, 'utf8')); } catch {}
+  response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(saved || { savedAt: 0, watchlist: [] }));
+}
+
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host}`);
     if (url.pathname === '/api/klines') return await handleApi(url, response);
     if (url.pathname === '/api/scan') return handleScan(request, url, response);
     if (url.pathname === '/api/leaders') return await handleLeaders(url, response);
+    if (url.pathname === '/api/watchlist') return await handleWatchlist(request, response);
     if (url.pathname === '/api/alert-subscription') return await handleAlertSubscription(url, response);
     if (url.pathname === '/api/backtest-data') return await handleBacktestData(url, response);
     if (url.pathname === '/strategy-core.js') {
