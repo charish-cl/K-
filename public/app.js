@@ -313,7 +313,7 @@ function renderTradeLog(trades) {
   const container = $('#trade-items');
   container.innerHTML = '';
   for (let i = 0; i < trades.length; i += 2) {
-    const buy = trades[i], sell = trades[i + 1];
+    const buy = trades[i], sell = trades[i + 1]?.forcedExit ? null : trades[i + 1];
     if (!buy || buy.type !== 'buy') continue;
     const row = document.createElement('button');
     row.type = 'button'; row.className = 'trade-row';
@@ -389,7 +389,8 @@ function drawDynamicStop(ctx, data, strategy) {
   ctx.stopContextLines.splice(0).forEach((series) => ctx.chart.removeSeries(series));
   const points = [];
   const buyIndex = strategy.trades.findLastIndex((trade) => trade.type === 'buy');
-  const sellIndex = strategy.trades.findLastIndex((trade) => trade.type === 'sell');
+  // 回测末尾的强制平仓只是为了计算收益，不代表真实卖点。
+  const sellIndex = strategy.trades.findLastIndex((trade) => trade.type === 'sell' && !trade.forcedExit);
   if (buyIndex < 0 || sellIndex > buyIndex) { ctx.stopLine.setData([]); return { points: [], description: '当前空仓', stopValue: null, stopPeriod: null, holding: false, entryPrice: null }; }
   const buy = strategy.trades[buyIndex];
   const stopPeriod = buy.stopPeriod;
@@ -476,10 +477,10 @@ async function load() {
     const recentSignal = currentStrategy.trades.filter((trade) => trade.type === 'buy').at(-1);
     // 当前标的也纳入持仓面板数据。
     const lastBuyIndex = currentStrategy.trades.findLastIndex((trade) => trade.type === 'buy');
-    const lastSellIndex = currentStrategy.trades.findLastIndex((trade) => trade.type === 'sell');
+    const lastSellIndex = currentStrategy.trades.findLastIndex((trade) => trade.type === 'sell' && !trade.forcedExit);
     const holdingNow = lastBuyIndex >= 0 && lastSellIndex < lastBuyIndex;
     const entryNow = holdingNow ? currentStrategy.trades[lastBuyIndex] : null;
-    signalCache[result.symbol] = { type: recentSignal ? 'buy' : '', source: recentSignal?.source || '', pattern: recentSignal?.pattern || '', time: recentSignal?.time || 0, returnPct: currentStrategy.returnPct, holding: holdingNow, entryPrice: entryNow?.price ?? null, entryTime: entryNow?.time ?? 0, holdingPct: holdingNow && entryNow ? ((last.close - entryNow.price) / entryNow.price) * 100 : null }; localStorage.setItem(signalStorageKey, JSON.stringify(signalCache)); watchNames[result.symbol] = result.name; localStorage.setItem(watchNamesKey, JSON.stringify(watchNames)); pushSymbolHistory(result.symbol); $('#quote-name').innerHTML = `${result.name} <i>${result.symbol}</i>`; $('#last-price').textContent = format(last.close); $('#change').textContent = `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`; $('#change').style.color = change >= 0 ? 'var(--green)' : 'var(--red)'; $('#updated').textContent = new Date(last.time * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); $('#range-text').textContent = `${data.length} 根 K 线 · SMA30 ${currentLevels[30].length} 个防守位 · SMA150 ${currentLevels[150].length} 个防守位${recentSignal ? ` · ${recentSignal.source} ${recentSignal.pattern}买入信号` : ''}`; $('#trade-summary').textContent = `收益 ${currentStrategy.returnPct.toFixed(2)}% · 胜 ${currentStrategy.wins} / 负 ${currentStrategy.losses}`; $('#status').textContent = `${stopDescription} · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`; renderWatchlist(); renderPositions(); renderPortfolioSummary();
+     signalCache[result.symbol] = { type: recentSignal ? 'buy' : '', source: recentSignal?.source || '', pattern: recentSignal?.pattern || '', time: recentSignal?.time || 0, returnPct: currentStrategy.returnPct, holding: holdingNow, entryPrice: entryNow?.price ?? null, entryTime: entryNow?.time ?? 0, holdingPct: holdingNow && entryNow ? ((last.close - entryNow.price) / entryNow.price) * 100 : null }; localStorage.setItem(signalStorageKey, JSON.stringify(signalCache)); watchNames[result.symbol] = result.name; localStorage.setItem(watchNamesKey, JSON.stringify(watchNames)); pushSymbolHistory(result.symbol); $('#quote-name').innerHTML = `${result.name} <i>${result.symbol}</i>`; $('#last-price').textContent = format(last.close); $('#change').textContent = `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`; $('#change').style.color = change >= 0 ? 'var(--green)' : 'var(--red)'; $('#updated').textContent = new Date(last.time * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); const stopText = stopInfo.holding && stopInfo.stopValue ? ` · 当前动态止损 ${format(stopInfo.stopValue)}（SMA${stopInfo.stopPeriod}）` : ''; $('#range-text').textContent = `${data.length} 根 K 线 · SMA30 ${currentLevels[30].length} 个防守位 · SMA150 ${currentLevels[150].length} 个防守位${recentSignal ? ` · ${recentSignal.source} ${recentSignal.pattern}买入信号` : ''}${stopText}`; $('#trade-summary').textContent = `收益 ${currentStrategy.returnPct.toFixed(2)}% · 胜 ${currentStrategy.wins} / 负 ${currentStrategy.losses}`; $('#status').textContent = `${stopDescription} · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`; renderWatchlist(); renderPositions(); renderPortfolioSummary();
   } catch (error) { $('#range-text').textContent = `加载失败：${error.message}`; $('#status').textContent = '行情请求失败'; } finally { button.disabled = false; button.innerHTML = '加载行情 <span>↗</span>'; }
 }
 async function refreshWatchSignals(reload = true) {

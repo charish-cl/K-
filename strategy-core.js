@@ -653,7 +653,8 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
 // 返回当前持仓的止损折线数据，绘图层只负责把 points 交给图表。
 export function buildStopLine(data, strategy, options = {}) {
   const buyIndex = strategy.trades.findLastIndex((trade) => trade.type === 'buy');
-  const sellIndex = strategy.trades.findLastIndex((trade) => trade.type === 'sell');
+  // 回测末尾的强制平仓只用于结算收益，不代表真实卖点或结束持仓。
+  const sellIndex = strategy.trades.findLastIndex((trade) => trade.type === 'sell' && !trade.forcedExit);
   if (buyIndex < 0 || sellIndex > buyIndex) return { points: [], description: '当前空仓' };
   const buy = strategy.trades[buyIndex];
   let value = buy.initialStop;
