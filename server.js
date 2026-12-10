@@ -129,14 +129,23 @@ function chinaNow() {
 function latestClosedBarTime() {
   const now = chinaNow();
   const weekday = !['Sat', 'Sun'].includes(now.weekday);
-  if (!weekday) return null;
   const minutes = Number(now.hour) * 60 + Number(now.minute);
+  const shanghaiYmd = (date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
+  // 周末：最近已收盘 K 线是上周五 15:00；缓存末根更早就必须增量补齐（周末打开页面也要能看到周五数据）。
+  if (!weekday) {
+    const friday = new Date(Date.now() - (now.weekday === 'Sat' ? 1 : 2) * 86400000);
+    return Math.floor(new Date(`${shanghaiYmd(friday)}T15:00:00+08:00`).getTime() / 1000);
+  }
   let closeMinutes = 0;
   if (minutes >= 900) closeMinutes = 900;
   else if (minutes >= 810) closeMinutes = 780 + Math.floor((minutes - 780) / 30) * 30;
   else if (minutes >= 690) closeMinutes = 690;
   else if (minutes >= 570) closeMinutes = 570 + Math.floor((minutes - 570) / 30) * 30;
-  if (!closeMinutes) return null;
+  if (!closeMinutes) {
+    // 开盘前：上一交易日 15:00（周一凌晨回退到周日，其数据等同周五收盘）。
+    const prev = new Date(Date.now() - 86400000);
+    return Math.floor(new Date(`${shanghaiYmd(prev)}T15:00:00+08:00`).getTime() / 1000);
+  }
   const hh = String(Math.floor(closeMinutes / 60)).padStart(2, '0');
   const mm = String(closeMinutes % 60).padStart(2, '0');
   return Math.floor(new Date(`${now.year}-${now.month}-${now.day}T${hh}:${mm}:00+08:00`).getTime() / 1000);

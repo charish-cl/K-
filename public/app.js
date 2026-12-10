@@ -42,14 +42,53 @@ const structureChart = createChart(structureEl, { layout: { background: { type: 
 const structure30 = structureChart.addLineSeries({ color: '#f0a55d', lineWidth: 2, title: 'SMA30结构', priceLineVisible: false, lastValueVisible: false });
 const structure150 = structureChart.addLineSeries({ color: '#65a7dc', lineWidth: 2, title: 'SMA150结构', priceLineVisible: false, lastValueVisible: false });
 new ResizeObserver(() => { chart.applyOptions({ width: chartEl.clientWidth }); deviationChart.applyOptions({ width: document.querySelector('#deviation-chart').clientWidth }); structureChart.applyOptions({ width: structureEl.clientWidth }); scheduleFarRegionRender(); }).observe(chartEl);
-let syncingStructureRange = false;
-chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
-  if (!range || syncingStructureRange) return;
-  syncingStructureRange = true;
-  structureChart.timeScale().setVisibleRange(range);
-  syncingStructureRange = false;
-});
+// 三图时间轴双向联动：拖动/缩放任意一图，主图与两个副图同步移动缩放。
+let syncingChartRanges = false;
+const syncChartRange = (source) => (range) => {
+  if (syncingChartRanges || !range) return;
+  syncingChartRanges = true;
+  [chart, structureChart, deviationChart].filter((target) => target !== source).forEach((target) => {
+    try { target.timeScale().setVisibleRange(range); } catch {}
+  });
+  syncingChartRanges = false;
+};
+chart.timeScale().subscribeVisibleTimeRangeChange(syncChartRange(chart));
+structureChart.timeScale().subscribeVisibleTimeRangeChange(syncChartRange(structureChart));
+deviationChart.timeScale().subscribeVisibleTimeRangeChange(syncChartRange(deviationChart));
+// ---------------- 主图悬停信息卡（同花顺风格）：日期/开高低收/涨跌/距今收益 ----------------
+
 const $ = (selector) => document.querySelector(selector);
+const chartTooltip = document.createElement('div');
+chartTooltip.className = 'chart-tooltip';
+chartTooltip.style.display = 'none';
+chartEl.appendChild(chartTooltip);
+
+chart.subscribeCrosshairMove((param) => {
+  const candle = param?.time && param?.point ? param.seriesData.get(candles) : null;
+  if (!candle) { chartTooltip.style.display = 'none'; return; }
+  const index = currentData.findIndex((item) => item.time === param.time);
+  const bar = index >= 0 ? currentData[index] : null;
+  const previous = index > 0 ? currentData[index - 1] : null;
+  const lastClose = currentData.at(-1)?.close;
+  const change = previous ? ((candle.close - previous.close) / previous.close) * 100 : null;
+  // 距今收益：悬停这根收盘买入，拿到现在的浮动盈亏。
+  const gain = lastClose ? ((lastClose - candle.close) / candle.close) * 100 : null;
+  const timeText = beijingDateFormatter.format(new Date(param.time * 1000));
+  const fmt = (value) => Number(value).toFixed(2);
+  const volumeText = bar?.volume >= 1e8 ? `${(bar.volume / 1e8).toFixed(2)}亿` : bar?.volume >= 1e4 ? `${(bar.volume / 1e4).toFixed(1)}万` : bar ? String(bar.volume) : '--';
+  chartTooltip.innerHTML = [
+    `<b>${timeText}</b>`,
+    `开 ${fmt(candle.open)}　高 ${fmt(candle.high)}`,
+    `低 ${fmt(candle.low)}　收 <span class="${(change ?? 0) >= 0 ? 'tt-up' : 'tt-down'}">${fmt(candle.close)}</span>${change !== null ? ` <span class="${change >= 0 ? 'tt-up' : 'tt-down'}">${change >= 0 ? '+' : ''}${change.toFixed(2)}%</span>` : ''}`,
+    `量 ${volumeText}`,
+    gain !== null ? `距今 <span class="${gain >= 0 ? 'tt-up' : 'tt-down'}">${gain >= 0 ? '+' : ''}${gain.toFixed(2)}%</span>（${fmt(candle.close)} → ${fmt(lastClose)}）` : null,
+  ].filter(Boolean).join('<br>');
+  chartTooltip.style.display = 'block';
+  const tooltipWidth = chartTooltip.offsetWidth;
+  const flip = param.point.x + tooltipWidth + 28 > chartEl.clientWidth;
+  chartTooltip.style.left = `${flip ? param.point.x - tooltipWidth - 16 : param.point.x + 16}px`;
+  chartTooltip.style.top = `${Math.max(6, param.point.y - 60)}px`;
+});
 const showTrades = document.querySelector('#show-trades');
 const preferencesStorageKey = 'stock-chart-preferences';
 const chartPreferences = JSON.parse(localStorage.getItem(preferencesStorageKey) || '{}');
@@ -374,6 +413,14 @@ function renderPortfolioSummary() {
   syncWatchlistToServer();
 }
 
+// 结构副图买卖点：红点买 / 绿点卖，直接挂在结构线上（时间对齐到最近的结构点），缩放时跟随线条。
+function renderStructureMarkers(trades, levels) {
+  structure150.setMarkers([]);
+  if (!Array.isArray(trades) || !trades.length || !levels?.length) return;
+  const nearestTime = (time) => levels.reduce((best, level) => Math.abs(level.time - time) < Math.abs(best.time - time) ? level : best, levels[0]).time;
+  structure150.setMarkers(trades.map((trade) => ({ time: nearestTime(trade.time), position: trade.type === 'buy' ? 'belowBar' : 'aboveBar', color: trade.type === 'buy' ? '#ff4350' : '#35c995', shape: 'circle', size: 2 })));
+}
+
 function drawDefenseLines(ctx, period, levels, visible, data) {
   ctx.levelLines[period].forEach((series) => ctx.chart.removeSeries(series));
   ctx.levelLines[period] = [];
@@ -495,6 +542,8 @@ async function load() {
     // 结构副图只看形状：两条线都从 100 起步，避免绝对价格差异影响比较。
     structure30.setData(normalizeStructureLevels(currentLevels[30]));
     structure150.setData(ma150Ready ? normalizeStructureLevels(currentLevels[150]) : []);
+    // 结构副图买卖点：红点买 / 绿点卖，画在结构线上。
+    renderStructureMarkers(currentStrategy.trades, ma150Ready ? currentLevels[150] : currentLevels[30]);
     structure30.applyOptions({ visible: $('#show-ma30').checked }); structure150.applyOptions({ visible: ma150Ready && $('#show-ma150').checked }); structureChart.timeScale().fitContent();
     const deviation = (period, average) => data.map((item, index) => { const line = average[index - period + 1]; return line ? { time: item.time, value: ((item.close - line.value) / line.value) * 100 } : null; }).filter(Boolean);
     const dev30 = deviation(30, sma30); const dev150 = deviation(150, sma150); deviation30.setData(dev30); deviation150.setData(dev150); deviationZero.setData(data.slice(149).map((item) => ({ time: item.time, value: 0 }))); deviationChart.timeScale().fitContent();

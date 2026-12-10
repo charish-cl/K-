@@ -171,6 +171,11 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .chart-card:fullscreen { width: 100vw; height: 100vh; background: #151b1e; }
 .chart-card:fullscreen #chart { height: calc(100vh - 125px); }
 #chart { position: relative; width: 100%; height: clamp(430px, calc(100vh - 430px), 760px); }
+/* 主图悬停信息卡（同花顺风格）。 */
+.chart-tooltip { position: absolute; z-index: 20; pointer-events: none; padding: 8px 11px; background: rgba(18, 24, 27, .96); border: 1px solid #3a484e; border-radius: 6px; color: #9aa8ae; font: 11px 'DM Mono', monospace; line-height: 1.75; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, .4); }
+.chart-tooltip b { color: #d9e2e4; font-weight: 500; }
+.chart-tooltip .tt-up { color: #35c995; }
+.chart-tooltip .tt-down { color: #ef6c70; }
 .far-region-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .far-region-box { position: absolute; border: 1px solid rgba(255, 255, 255, .9); background: rgba(255, 255, 255, .035); box-shadow: 0 0 0 1px rgba(255, 255, 255, .15); }
 .far-region-box.above { border-color: rgba(255, 255, 255, .95); }
