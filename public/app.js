@@ -1,13 +1,23 @@
-import { DEFAULT_CONFIG, calculateSma, calculateDeviation, calculatePivots, calculateBreakthroughs, calculateFarMovingLineRegions, runStrategy as runCoreStrategy, buildStopLine } from '/strategy-core.js';
+import { DEFAULT_CONFIG, calculateSma, calculateDeviation, calculatePivots, calculateBreakthroughs, calculateFarMovingLineRegions, runStrategy as runCoreStrategy, buildStopLine } from './strategy-core.js';
+const API_BASE = String(globalThis.RUNTIME_CONFIG?.apiBase || '').replace(/\/$/, '');
+const apiUrl = (path) => `${API_BASE}${path}`;
+const apiFetch = (path, options) => fetch(apiUrl(path), options);
+const RANGE_OPTIONS = [{ days: 30, label: '近 30 天' }, { days: 90, label: '近 90 天' }, { days: 180, label: '近 6 个月' }, { days: 365, label: '近 1 年' }, { days: 730, label: '近 2 年' }, { days: 1095, label: '近 3 年' }, { days: 1825, label: '近 5 年' }, { days: 2920, label: '近 8 年' }, { days: 3650, label: '近 10 年' }, { days: 5000, label: '全部可用' }];
+const rangeDays = () => RANGE_OPTIONS[Number($('#days').value)]?.days || 180;
+const updateRangeLabel = () => { const option = RANGE_OPTIONS[Number($('#days').value)] || RANGE_OPTIONS[2]; $('#days-label').textContent = option.label; };
 const { createChart, ColorType, CrosshairMode } = LightweightCharts;
 const beijingDateFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const beijingLongDateFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const chartDateFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+const chartMonthDayFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' });
 const beijingTimeFormatter = (time) => {
   if (typeof time !== 'number') return '';
-  return beijingDateFormatter.format(new Date(time * 1000));
+  return (rangeDays() > 365 ? beijingLongDateFormatter : beijingDateFormatter).format(new Date(time * 1000));
 };
 const beijingTickFormatter = (time) => {
   if (typeof time !== 'number') return '';
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(time * 1000));
+  const date = new Date(time * 1000);
+  return (rangeDays() > 365 ? chartDateFormatter : chartMonthDayFormatter).format(date);
 };
 const chartEl = document.querySelector('#chart');
 const chart = createChart(chartEl, { layout: { background: { type: ColorType.Solid, color: '#151b1e' }, textColor: '#829098', fontFamily: 'DM Mono, monospace', fontSize: 13 }, localization: { timeFormatter: beijingTimeFormatter }, grid: { vertLines: { color: '#202a2e' }, horzLines: { color: '#202a2e' } }, crosshair: { mode: CrosshairMode.Normal }, rightPriceScale: { borderColor: '#344046' }, timeScale: { borderColor: '#344046', timeVisible: true, secondsVisible: false, rightOffset: 4, tickMarkFormatter: beijingTickFormatter }, handleScroll: true, handleScale: true });
@@ -41,6 +51,24 @@ chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
 });
 const $ = (selector) => document.querySelector(selector);
 const showTrades = document.querySelector('#show-trades');
+const preferencesStorageKey = 'stock-chart-preferences';
+const chartPreferences = JSON.parse(localStorage.getItem(preferencesStorageKey) || '{}');
+if (['30m', 'day', 'week'].includes(chartPreferences.timeframe)) $('#timeframe').value = chartPreferences.timeframe;
+if (Number.isInteger(chartPreferences.rangeIndex) && chartPreferences.rangeIndex >= 0 && chartPreferences.rangeIndex < RANGE_OPTIONS.length) $('#days').value = String(chartPreferences.rangeIndex);
+['show-ma30', 'show-ma150', 'show-trades', 'use-lower-low-n'].forEach((id) => {
+  if (typeof chartPreferences[id] === 'boolean') $(`#${id}`).checked = chartPreferences[id];
+});
+function saveChartPreferences() {
+  const preferences = {
+    timeframe: $('#timeframe').value,
+    rangeIndex: Number($('#days').value),
+    'show-ma30': $('#show-ma30').checked,
+    'show-ma150': $('#show-ma150').checked,
+    'show-trades': $('#show-trades').checked,
+    'use-lower-low-n': $('#use-lower-low-n').checked,
+  };
+  localStorage.setItem(preferencesStorageKey, JSON.stringify(preferences));
+}
 const format = (value) => Number(value).toFixed(2);
 const watchStorageKey = 'stock-chart-watchlist';
 const watchNamesKey = 'stock-chart-watchlist-names';
@@ -75,7 +103,7 @@ let watchlistSyncTimer = null;
 function syncWatchlistToServer() {
   clearTimeout(watchlistSyncTimer);
   watchlistSyncTimer = setTimeout(() => {
-    fetch('/api/watchlist', {
+    apiFetch('/api/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ watchlist, watchNames, alertSubscriptions, alertSellSubscriptions, portfolioWeights, portfolioTotal }),
@@ -86,7 +114,7 @@ function syncWatchlistToServer() {
 // 启动时从服务端恢复（换浏览器/机器也能拿回自选），服务端没有时保留本地 localStorage。
 async function restoreWatchlistFromServer() {
   try {
-    const response = await fetch('/api/watchlist');
+    const response = await apiFetch('/api/watchlist');
     if (!response.ok) return;
     const saved = await response.json();
     if (!saved?.savedAt || !Array.isArray(saved.watchlist) || !saved.watchlist.length) return;
@@ -429,12 +457,13 @@ function getStrategyConfig() {
 }
 
 async function load() {
-  const symbol = $('#symbol').value.trim(); const days = $('#days').value; const button = $('#load');
+  const symbol = $('#symbol').value.trim(); const days = rangeDays(); const timeframe = $('#timeframe').value; const button = $('#load');
+  const timeframeName = { '30m': '30 分钟', day: '日线', week: '周线' }[timeframe] || '30 分钟';
   button.disabled = true; button.textContent = '加载中...'; $('#status').textContent = '正在获取行情';
   try {
-    const response = await fetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&days=${days}`); const result = await response.json();
+    const response = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&days=${days}&timeframe=${timeframe}`); const result = await response.json();
     if (!response.ok) throw new Error(result.error || '行情加载失败');
-     const data = result.data; currentData = data; $('#alert-buy').checked = alertSubscriptions[result.symbol] === true; $('#alert-sell').checked = alertSellSubscriptions[result.symbol] === true; const sma30 = sma(data, 30); const sma150 = sma(data, 150); ma30.setData(sma30); ma150.setData(sma150);
+     const data = result.data; currentData = data; document.querySelector('.chart-head h2').textContent = `${timeframeName} K 线`; $('#alert-buy').checked = alertSubscriptions[result.symbol] === true; $('#alert-sell').checked = alertSellSubscriptions[result.symbol] === true; const sma30 = sma(data, 30); const sma150 = sma(data, 150); ma30.setData(sma30); ma150.setData(sma150);
     currentLevels = { 30: findDefenseLevels(data, 30, sma30), 150: findDisplayLevels150(data, sma150) };
     // 只要存在至少一根有效 SMA150，就允许绘制从该时间点开始的 SMA150。
     const ma150Ready = sma150.length > 0;
@@ -480,12 +509,17 @@ async function load() {
     const lastSellIndex = currentStrategy.trades.findLastIndex((trade) => trade.type === 'sell' && !trade.forcedExit);
     const holdingNow = lastBuyIndex >= 0 && lastSellIndex < lastBuyIndex;
     const entryNow = holdingNow ? currentStrategy.trades[lastBuyIndex] : null;
-     signalCache[result.symbol] = { type: recentSignal ? 'buy' : '', source: recentSignal?.source || '', pattern: recentSignal?.pattern || '', time: recentSignal?.time || 0, returnPct: currentStrategy.returnPct, holding: holdingNow, entryPrice: entryNow?.price ?? null, entryTime: entryNow?.time ?? 0, holdingPct: holdingNow && entryNow ? ((last.close - entryNow.price) / entryNow.price) * 100 : null }; localStorage.setItem(signalStorageKey, JSON.stringify(signalCache)); watchNames[result.symbol] = result.name; localStorage.setItem(watchNamesKey, JSON.stringify(watchNames)); pushSymbolHistory(result.symbol); $('#quote-name').innerHTML = `${result.name} <i>${result.symbol}</i>`; $('#last-price').textContent = format(last.close); $('#change').textContent = `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`; $('#change').style.color = change >= 0 ? 'var(--green)' : 'var(--red)'; $('#updated').textContent = new Date(last.time * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); const stopText = stopInfo.holding && stopInfo.stopValue ? ` · 当前动态止损 ${format(stopInfo.stopValue)}（SMA${stopInfo.stopPeriod}）` : ''; $('#range-text').textContent = `${data.length} 根 K 线 · SMA30 ${currentLevels[30].length} 个防守位 · SMA150 ${currentLevels[150].length} 个防守位${recentSignal ? ` · ${recentSignal.source} ${recentSignal.pattern}买入信号` : ''}${stopText}`; $('#trade-summary').textContent = `收益 ${currentStrategy.returnPct.toFixed(2)}% · 胜 ${currentStrategy.wins} / 负 ${currentStrategy.losses}`; $('#status').textContent = `${stopDescription} · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`; renderWatchlist(); renderPositions(); renderPortfolioSummary();
+     signalCache[result.symbol] = { type: recentSignal ? 'buy' : '', source: recentSignal?.source || '', pattern: recentSignal?.pattern || '', time: recentSignal?.time || 0, returnPct: currentStrategy.returnPct, holding: holdingNow, entryPrice: entryNow?.price ?? null, entryTime: entryNow?.time ?? 0, holdingPct: holdingNow && entryNow ? ((last.close - entryNow.price) / entryNow.price) * 100 : null }; localStorage.setItem(signalStorageKey, JSON.stringify(signalCache)); watchNames[result.symbol] = result.name; localStorage.setItem(watchNamesKey, JSON.stringify(watchNames)); pushSymbolHistory(result.symbol); $('#quote-name').innerHTML = `${result.name} <i>${result.symbol}</i>`; $('#last-price').textContent = format(last.close); $('#change').textContent = `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`; $('#change').style.color = change >= 0 ? 'var(--green)' : 'var(--red)'; $('#updated').textContent = new Date(last.time * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); const stopText = stopInfo.holding && stopInfo.stopValue ? ` · 当前动态止损 ${format(stopInfo.stopValue)}（SMA${stopInfo.stopPeriod}）` : ''; const rangeStart = new Date(data[0].time * 1000).toLocaleDateString('zh-CN'); const rangeEnd = new Date(last.time * 1000).toLocaleDateString('zh-CN'); $('#range-text').textContent = `${timeframeName} · ${rangeStart} 至 ${rangeEnd} · ${data.length} 根 K 线 · SMA30 ${currentLevels[30].length} 个防守位 · SMA150 ${currentLevels[150].length} 个防守位${recentSignal ? ` · ${recentSignal.source} ${recentSignal.pattern}买入信号` : ''}${stopText}`; $('#trade-summary').textContent = `收益 ${currentStrategy.returnPct.toFixed(2)}% · 胜 ${currentStrategy.wins} / 负 ${currentStrategy.losses}`; $('#status').textContent = `${stopDescription} · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`; renderWatchlist(); renderPositions(); renderPortfolioSummary();
   } catch (error) { $('#range-text').textContent = `加载失败：${error.message}`; $('#status').textContent = '行情请求失败'; } finally { button.disabled = false; button.innerHTML = '加载行情 <span>↗</span>'; }
+}
+function updateTimeframeRanges() {
+  const isIntraday = $('#timeframe').value === '30m';
+  if (isIntraday && rangeDays() > 180) $('#days').value = '2';
+  updateRangeLabel();
 }
 async function refreshWatchSignals(reload = true) {
   const button = $('#refresh-watch');
-  const days = $('#days').value;
+  const days = rangeDays();
   // 当前标的已由 load() 拉取，跳过它避免同一接口重复请求。
   const current = $('#symbol').value.trim();
   const codes = watchlist.filter((code) => code !== current);
@@ -494,7 +528,7 @@ async function refreshWatchSignals(reload = true) {
   await Promise.all(codes.map(async (code) => {
     try {
        // 策略需要 SMA150 和完整结构，不能用固定 30 天数据刷新。
-       const response = await fetch(`/api/klines?symbol=${code}&days=${days}`);
+       const response = await apiFetch(`/api/klines?symbol=${code}&days=${days}&timeframe=${$('#timeframe').value}`);
       if (!response.ok) return;
        const result = await response.json(); const data = result.data; const sma150 = calculateSma(data, 150); const signals = calculateBreakthroughs(data, sma150, { config: getStrategyConfig() }); const strategy = runCoreStrategy(data, signals, 1, { config: getStrategyConfig() }); const signal = strategy.trades.filter((trade) => trade.type === 'buy').at(-1);
        // 持仓状态：最后一笔是买入且未卖出，记下买入价供持仓面板展示。
@@ -537,12 +571,12 @@ window.addEventListener('popstate', (event) => {
 if (new URLSearchParams(location.search).get('symbol')) $('#symbol').value = new URLSearchParams(location.search).get('symbol');
 try { history.replaceState({ symbol: $('#symbol').value.trim() }, '', `/?symbol=${$('#symbol').value.trim()}`); } catch {}
 
-$('#load').addEventListener('click', load); $('#add-watch').addEventListener('click', addToWatchlist); $('#refresh-watch').addEventListener('click', () => refreshWatchSignals(true)); $('#fullscreen-chart').addEventListener('click', toggleChartFullscreen); $('#use-lower-low-n').addEventListener('change', load); $('#symbol').addEventListener('keydown', (event) => { if (event.key === 'Enter') load(); });
+$('#load').addEventListener('click', load); $('#add-watch').addEventListener('click', addToWatchlist); $('#refresh-watch').addEventListener('click', () => refreshWatchSignals(true)); $('#fullscreen-chart').addEventListener('click', toggleChartFullscreen); $('#use-lower-low-n').addEventListener('change', () => { saveChartPreferences(); load(); }); $('#timeframe').addEventListener('change', () => { updateTimeframeRanges(); saveChartPreferences(); load(); }); $('#days').addEventListener('input', updateRangeLabel); $('#days').addEventListener('change', () => { saveChartPreferences(); load(); }); $('#symbol').addEventListener('keydown', (event) => { if (event.key === 'Enter') load(); }); updateTimeframeRanges();
 // 先从服务端恢复自选（换设备也能拿回），再渲染并加载行情。
 restoreWatchlistFromServer().finally(() => { renderWatchlist(); load().then(() => refreshWatchSignals(false)); });
 // 提醒订阅只在启动时同步一次到服务器，renderWatchlist 不再重复请求。
-Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === true).forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=buy`).catch(() => {}); });
-Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell`).catch(() => {}); });
+Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=buy`).catch(() => {}); });
+Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell`).catch(() => {}); });
 // ---------------- 持仓面板与批量提醒 ----------------
 
 // 持仓面板：偏离度图右侧空白区，列出持仓（策略持有中或勾选卖点提醒的），逐只勾选卖点提醒。
@@ -564,7 +598,7 @@ function renderPositions() {
     const enabled = event.target.checked;
     alertSellSubscriptions[code] = enabled;
     localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions));
-    try { await fetch(`/api/alert-subscription?symbol=${code}&enabled=${enabled}&type=sell`); } catch { alertSellSubscriptions[code] = !enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); input.checked = !enabled; }
+    try { await apiFetch(`/api/alert-subscription?symbol=${code}&enabled=${enabled}&type=sell`); } catch { alertSellSubscriptions[code] = !enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); input.checked = !enabled; }
     renderWatchlist();
   }));
 }
@@ -575,7 +609,7 @@ function enableAllAlerts(type) {
   const storageKey = type === 'sell' ? alertSellStorageKey : alertStorageKey;
   watchlist.forEach((code) => { storage[code] = true; });
   localStorage.setItem(storageKey, JSON.stringify(storage));
-  watchlist.forEach((code) => { fetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=${type}`).catch(() => {}); });
+  watchlist.forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=${type}`).catch(() => {}); });
   renderWatchlist();
   renderPositions();
   $('#status').textContent = `已为 ${watchlist.length} 只自选开启${type === 'sell' ? '卖点' : '买点'}邮件提醒`;
@@ -583,12 +617,12 @@ function enableAllAlerts(type) {
 $('#enable-all-buy-alert').addEventListener('click', () => enableAllAlerts('buy'));
 $('#enable-all-sell-alert').addEventListener('click', () => enableAllAlerts('sell'));
 
-$('#alert-buy').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSubscriptions[symbol]; alertSubscriptions[symbol] = enabled; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); renderWatchlist(); try { await fetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=buy`); } catch { if (previous === undefined) delete alertSubscriptions[symbol]; else alertSubscriptions[symbol] = previous; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
+$('#alert-buy').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSubscriptions[symbol]; alertSubscriptions[symbol] = enabled; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=buy`); } catch { if (previous === undefined) delete alertSubscriptions[symbol]; else alertSubscriptions[symbol] = previous; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
 // 卖点提醒独立勾选：买入后开启，出现策略卖点（跌破前低/动态止损）时邮件提醒。
-$('#alert-sell').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSellSubscriptions[symbol]; alertSellSubscriptions[symbol] = enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); renderWatchlist(); try { await fetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=sell`); } catch { if (previous === undefined) delete alertSellSubscriptions[symbol]; else alertSellSubscriptions[symbol] = previous; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
-$('#show-ma30').addEventListener('change', (event) => { ma30.applyOptions({ visible: event.target.checked }); structure30.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 30, currentLevels[30], event.target.checked, currentData); });
-$('#show-ma150').addEventListener('change', (event) => { ma150.applyOptions({ visible: event.target.checked }); structure150.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 150, currentLevels[150], event.target.checked, currentData); });
-showTrades.addEventListener('change', () => renderTradeMarkers(mainCtx, currentStrategy.trades));
+$('#alert-sell').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSellSubscriptions[symbol]; alertSellSubscriptions[symbol] = enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=sell`); } catch { if (previous === undefined) delete alertSellSubscriptions[symbol]; else alertSellSubscriptions[symbol] = previous; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
+$('#show-ma30').addEventListener('change', (event) => { saveChartPreferences(); ma30.applyOptions({ visible: event.target.checked }); structure30.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 30, currentLevels[30], event.target.checked, currentData); });
+$('#show-ma150').addEventListener('change', (event) => { saveChartPreferences(); ma150.applyOptions({ visible: event.target.checked }); structure150.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 150, currentLevels[150], event.target.checked, currentData); });
+showTrades.addEventListener('change', () => { saveChartPreferences(); renderTradeMarkers(mainCtx, currentStrategy.trades); });
 
 // ---------------- 页签切换 ----------------
 
@@ -758,7 +792,7 @@ document.querySelectorAll('#scan-leaders-table th[data-sort]').forEach((th) => {
 async function loadLeaders() {
   $('#scan-stats').textContent = '正在加载龙头名单...';
   try {
-    const response = await fetch(`/api/leaders?days=${$('#scan-days').value}`);
+    const response = await apiFetch(`/api/leaders?days=${$('#scan-days').value}`);
     if (!response.ok) throw new Error('加载失败');
     const result = await response.json();
     leadersData = result.results || [];
@@ -837,7 +871,7 @@ async function showScanPreview(code, name) {
   if (previewCache.has(code)) return renderScanPreview(code, name, previewCache.get(code));
   $('#scan-preview-name').textContent = `${name || ''} ${code} · 预览加载中...`;
   try {
-    const response = await fetch(`/api/klines?symbol=${code}&days=${$('#scan-days').value}`);
+    const response = await apiFetch(`/api/klines?symbol=${code}&days=${$('#scan-days').value}`);
     if (!response.ok) throw new Error('加载失败');
     const result = await response.json();
     const data = result.data;
@@ -894,7 +928,7 @@ function startScan(force) {
   localStorage.setItem(scanBoardsKey, JSON.stringify(boards));
   if (force) scanResults = [];
   if (force) { $('#scan-stats').textContent = '正在连接扫描服务...'; $('#scan-start').disabled = true; $('#scan-start').textContent = '扫描中...'; }
-  const source = new EventSource(`/api/scan?force=${force ? 1 : 0}&minReturn=${minReturn}&days=${days}&boards=${boards.join(',')}`);
+  const source = new EventSource(apiUrl(`/api/scan?force=${force ? 1 : 0}&minReturn=${minReturn}&days=${days}&boards=${boards.join(',')}`));
   scanSource = source;
   // 无任务且未点击开始：服务端报告空闲，静默关闭即可。
   source.addEventListener('idle', () => { source.close(); if (scanSource === source) scanSource = null; });

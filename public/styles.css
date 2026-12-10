@@ -30,6 +30,9 @@ body { margin: 0; background: radial-gradient(circle at 15% -10%, #283a3a 0, #10
 .controls input { width: 130px; }
 .controls select { width: 130px; }
 .controls input:focus, .controls select:focus { border-color: #5fc9a5; }
+.range-control { min-width: 180px; }
+.range-control input[type="range"] { width: 180px; height: 6px; accent-color: #5cc8a5; padding: 0; }
+.range-control output { color: #e9eff1; font: 600 13px Manrope; }
 .controls button { height: 43px; border: 0; border-radius: 7px; background: #5cc8a5; color: #10221d; font: 800 13px Manrope; padding: 0 17px; cursor: pointer; }
 .controls button:hover { background: #79dbb9; }
 .controls button span { font-size: 16px; margin-left: 8px; }

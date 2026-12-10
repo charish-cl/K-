@@ -1,0 +1,11 @@
+{
+  "name": "转折观察台",
+  "short_name": "转折观察台",
+  "description": "30 分钟 K 线均线结构与动态止损观察工具",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#151b1e",
+  "theme_color": "#151b1e",
+  "lang": "zh-CN",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

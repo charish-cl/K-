@@ -8,6 +8,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#151b1e">
+  <meta name="mobile-web-app-capable" content="yes">
 </head>
 <body>
   <main class="shell">
@@ -21,7 +24,8 @@
       <div><p class="eyebrow">INTRADAY LENS</p><h1>把每一次转折<br><em>放大看清</em></h1><p class="intro">用均线与波段高低点，快速观察价格结构。</p></div>
       <div class="controls">
         <label>股票代码<input id="symbol" value="600519" maxlength="6" inputmode="numeric"></label>
-         <label>观察范围<select id="days"><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="180" selected>近 6 个月</option></select></label>
+         <label class="range-control">观察范围<input id="days" type="range" min="0" max="9" step="1" value="2"><output id="days-label">近 6 个月</output></label>
+         <label>级别<select id="timeframe"><option value="30m" selected>30 分钟</option><option value="day">日线</option><option value="week">周线</option></select></label>
         <button id="load">加载行情 <span>↗</span></button>
       </div>
     </section>
@@ -68,7 +72,9 @@
     </section>
     <p class="notice">行情仅供研究参考，不构成投资建议。图表按行情源的标准 30 分钟 K 线时间显示，并统一使用北京时间。</p>
   </main>
+  <script src="/runtime-config.js"></script>
   <script src="/lightweight-charts.js"></script>
   <script type="module" src="/app.js"></script>
+  <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
 </body>
 </html>

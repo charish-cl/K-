@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import nodemailer from 'nodemailer';
 import { calculateSma, calculateBreakthroughs, calculateSignals, runStrategy, buildStopLine } from './strategy-core.js';
+import { aggregateWeekly, readLocalDaily } from './local-market-data.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const port = Number(process.env.PORT || 3000);
-const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml' };
 const cacheDir = join(root, '.cache');
 const cacheTtl = 5 * 60 * 1000;
 const alertSubscriptions = new Set();
@@ -244,19 +245,32 @@ const upstreamFreshUntil = new Map();
 const upstreamFreshTtl = 60 * 1000;
 
 // 增量拉取：缓存已覆盖请求范围时，只请求末根 K 线之后的新数据（东财 beg=末根日期，merge 去重）。
-async function fetchIncrementalKlines(symbol, lastTime) {
+async function fetchIncrementalKlines(symbol, lastTime, timeframe = '30m') {
   const secid = marketCode(symbol);
   const begDate = new Date(lastTime * 1000).toISOString().slice(0, 10).replaceAll('-', '');
   const endDate = new Date().toISOString().slice(0, 10).replaceAll('-', '');
-  const params = new URLSearchParams({ secid, klt: '30', fqt: '1', beg: begDate, end: endDate, lmt: '1000', fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61', ut: 'fa5fd1943c7b386f172d6893dbfba10b' });
+  const params = new URLSearchParams({ secid, klt: timeframe === 'day' ? '101' : '102', fqt: '1', beg: begDate, end: endDate, lmt: '1000', fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61', ut: 'fa5fd1943c7b386f172d6893dbbfa10b' });
   return getKlines(`https://push2his.eastmoney.com/api/qt/stock/kline/get?${params}`);
 }
 
-async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
+async function fetchUpstreamSeries(symbol, days, cached, cacheKey, timeframe = '30m') {
+  if (timeframe !== '30m') {
+    const localDaily = await readLocalDaily(symbol, timeframe === 'week' ? days * 7 : days);
+    const data = timeframe === 'week' ? aggregateWeekly(localDaily) : localDaily;
+    // 周线数据可能因 ETF 上市时间较晚而不足 150 根，仍返回真实数据，页面会按实际长度处理 SMA150。
+    if (data.length >= (timeframe === 'week' ? 30 : 150)) {
+      // 日线/周线来自本地数据集，不要额外请求在线名称接口；名称可由已有缓存提供。
+      const result = { symbol: symbol.toUpperCase(), name: cached?.name || symbol.toUpperCase(), interval: timeframe, source: 'LightGBM_Alpha300', data, fetchedBegin: data[0]?.time };
+      await writeCache(cacheKey, result);
+      upstreamFreshUntil.set(cacheKey, Date.now() + upstreamFreshTtl);
+      return result;
+    }
+    throw new Error(`本地日线数据不足：${data.length} 根`);
+  }
   // 增量优先：缓存已覆盖请求范围时只拉新 K 线（日常更新从"半年全量"降为"当天几根"），失败自动回退全量。
   if (cached?.data?.length && cacheCoversBegin(cached, Math.floor((Date.now() - days * 86400000) / 1000))) {
     try {
-      const incremental = await fetchIncrementalKlines(symbol, cached.data.at(-1).time);
+      const incremental = await fetchIncrementalKlines(symbol, cached.data.at(-1).time, timeframe);
       const fresh = incremental.filter((bar) => bar.time > cached.data.at(-1).time);
       if (fresh.length) {
         const merged = mergeKlines(cached.data, incremental);
@@ -274,7 +288,7 @@ async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
   const end = new Date();
   const begin = new Date(end.getTime() - days * 86400000);
   const datePart = (date) => date.toISOString().slice(0, 10).replaceAll('-', '');
-  const params = new URLSearchParams({ secid, klt: '30', fqt: '1', beg: datePart(begin), end: datePart(end), lmt: '1000', fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61', ut: 'fa5fd1943c7b386f172d6893dbfba10b' });
+  const params = new URLSearchParams({ secid, klt: timeframe === 'day' ? '101' : timeframe === 'week' ? '102' : '30', fqt: '1', beg: datePart(begin), end: datePart(end), lmt: '1000', fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61', ut: 'fa5fd1943c7b386f172d6893dbfba10b' });
   let data;
   let source = '';
   const errors = [];
@@ -288,7 +302,7 @@ async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
   // 数据完整性校验：行情源限流时可能返回"只到最近 N 根"的截断数据。
   // 判据：窗口应有大半年数据（期望根数 ≈ days × 5.7），实际根数明显偏少且首根远晚于请求起点，视为截断。
   const beginTime = Math.floor(begin.getTime() / 1000);
-  const expectedBars = Math.round(days * 5.7);
+  const expectedBars = timeframe === 'day' ? Math.round(days * 0.7) : timeframe === 'week' ? Math.round(days / 7 * 0.7) : Math.round(days * 5.7);
   const verifyRows = (rows, name) => {
     if (rows.length >= expectedBars * 0.7) return rows;
     const firstTime = rows[0]?.time ?? 0;
@@ -298,7 +312,9 @@ async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
   };
   // 半年内的 30 分钟 K 线不超过 1000 根，单次请求即可取全，比分月拉取快数倍。
   // 全部通道都经过 verifyRows 校验：限流期任何通道都可能只返回"最近 N 根"的截断数据。
-  const loaders = days > 60
+  const loaders = timeframe !== '30m'
+    ? [['Eastmoney', async () => verifyRows(await getKlines(`https://push2his.eastmoney.com/api/qt/stock/kline/get?${params}`), '东财')]]
+    : days > 60
     ? [['Eastmoney', async () => verifyRows(await getKlines(`https://push2his.eastmoney.com/api/qt/stock/kline/get?${params}`), '东财')], ['EastmoneyMonthly', async () => verifyRows(await historicalLoader(), '东财分月')], ['Sina', async () => { const rows = await getSinaKlines(symbol, days); if (rows.length < 150) throw new Error('新浪历史 K 线数量不足'); return verifyRows(rows, '新浪'); }]]
     : [['Sina', () => getSinaKlines(symbol, days)], ['Tencent', () => getTencentKlines(symbol)], ['Eastmoney', () => getKlines(`https://push2his.eastmoney.com/api/qt/stock/kline/get?${params}`)]];
   for (const [name, loader] of loaders) {
@@ -317,31 +333,36 @@ async function fetchUpstreamSeries(symbol, days, cached, cacheKey) {
   return result;
 }
 
-async function getSeries(symbol, days) {
-  const cacheKey = `series-${symbol}-30m`;
+async function getSeries(symbol, days, timeframe = '30m') {
+  const cacheKey = `series-${symbol}-${timeframe}`;
   const beginTime = Math.floor((Date.now() - days * 86400000) / 1000);
   // 行情缓存长期保留；是否请求新 K 线由交易时段和最后一根已收盘 K 线决定。
   const cached = await readCache(cacheKey, Number.MAX_SAFE_INTEGER);
   if (cached && cacheCoversBegin(cached, beginTime)) {
+    // 本地日线/周线数据集不会像 30 分钟行情一样实时变化，命中缓存后直接返回，
+    // 避免每次切换周期都重新启动 Python 和扫描 Parquet。
+    if (timeframe !== '30m') return { result: cached, beginTime, cacheHit: true };
     if (!shouldCheckNewBars(cached.data)) return { result: cached, beginTime, cacheHit: true };
     // 交易时段 60 秒内上游刚成功过，直接用缓存，避免轮询重复请求上游。
     if (Date.now() < (upstreamFreshUntil.get(cacheKey) || 0)) return { result: cached, beginTime, cacheHit: true };
   }
   let promise = upstreamInFlight.get(cacheKey);
   if (!promise) {
-    promise = fetchUpstreamSeries(symbol, days, cached, cacheKey).finally(() => { upstreamInFlight.delete(cacheKey); });
+    promise = fetchUpstreamSeries(symbol, days, cached, cacheKey, timeframe).finally(() => { upstreamInFlight.delete(cacheKey); });
     upstreamInFlight.set(cacheKey, promise);
   }
   const result = await promise;
   // 并发共享的结果可能来自更小的观察范围，覆盖不了本次请求时单独补拉。
-  if (!cacheCoversBegin(result, beginTime)) return { result: await fetchUpstreamSeries(symbol, days, result, cacheKey), beginTime, cacheHit: false };
+  if (!cacheCoversBegin(result, beginTime)) return { result: await fetchUpstreamSeries(symbol, days, result, cacheKey, timeframe), beginTime, cacheHit: false };
   return { result, beginTime, cacheHit: false };
 }
 
 async function handleApi(url, response) {
   const symbol = url.searchParams.get('symbol') || '600519';
-  const days = Math.min(Math.max(Number(url.searchParams.get('days') || 90), 5), 730);
-  const { result, beginTime, cacheHit } = await getSeries(symbol, days);
+  const timeframe = ['30m', 'day', 'week'].includes(url.searchParams.get('timeframe')) ? url.searchParams.get('timeframe') : '30m';
+  const maxDays = timeframe === '30m' ? 180 : 5000;
+  const days = Math.min(Math.max(Number(url.searchParams.get('days') || 90), 5), maxDays);
+  const { result, beginTime, cacheHit } = await getSeries(symbol, days, timeframe);
   response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(cacheHit ? { 'X-Cache': 'HIT' } : {}) });
   response.end(JSON.stringify({ ...result, data: result.data.filter((item) => item.time >= beginTime) }));
 }
@@ -497,6 +518,8 @@ async function fetchEtfUniverse() {
 
 async function fetchUniverse() {
   const cached = await readCache('universe', 12 * 3600 * 1000);
+  // 全市场清单接口偶发被上游断开时，允许使用旧缓存保证龙头/扫描页面可用。
+  const stale = cached || await readCache('universe', Number.MAX_SAFE_INTEGER);
   if (cached) return cached;
   const items = [];
   // A 股与北交所走东财 clist（必须成功）；ETF 走新浪，失败时用内置宽基兜底。
@@ -510,6 +533,10 @@ async function fetchUniverse() {
       try {
         payload = await fetchJsonWithRetry(`${EM_LIST_URL}?${query}`, { Referer: 'https://quote.eastmoney.com/' }, 4);
       } catch (error) {
+        if (required && stale?.length) {
+          console.warn(`[scan] ${label} 清单拉取失败，使用旧缓存`);
+          return stale;
+        }
         if (required) throw error;
         segmentFailed = true;
         break;
@@ -541,7 +568,13 @@ async function fetchUniverse() {
   if (!items.some((item) => item.board === 'ETF')) {
     CORE_ETFS.forEach((etf) => { if (!items.some((item) => item.code === etf.code)) items.push({ ...etf, board: 'ETF', price: null, changePct: null }); });
   }
-  if (items.length < 1000) throw new Error(`股票清单数量异常（${items.length} 只）`);
+  if (items.length < 1000) {
+    if (stale?.length) {
+      console.warn(`[scan] 股票清单数量异常（${items.length} 只），使用旧缓存`);
+      return stale;
+    }
+    throw new Error(`股票清单数量异常（${items.length} 只）`);
+  }
   await writeCache('universe', items);
   return items;
 }

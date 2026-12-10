@@ -1,0 +1,8 @@
+{
+  "appId": "com.kturningpoint.app",
+  "appName": "转折观察台",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  }
+}

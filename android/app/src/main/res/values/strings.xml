@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">转折观察台</string>
+    <string name="title_activity_main">转折观察台</string>
+    <string name="package_name">com.kturningpoint.app</string>
+    <string name="custom_url_scheme">com.kturningpoint.app</string>
+</resources>
