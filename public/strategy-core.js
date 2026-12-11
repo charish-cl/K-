@@ -580,6 +580,8 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
   const trades = [];
   let cash = initialCash;
   let position = null;
+  let equityPeak = initialCash;
+  let maxDrawdown = 0;
   // 记录 30 级别止损连续收盘跌破的次数。
   let secondaryStopBreakCount = 0;
   // 卖出后必须等待新的三点 N 结构，不能重新使用卖出前的旧前高信号。
@@ -640,6 +642,9 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
       // 新 N 已经完成，允许这笔交易正常持有。
       mustBuildNewN = false;
     }
+    const equity = position ? position.shares * candle.close : cash;
+    equityPeak = Math.max(equityPeak, equity);
+    if (equityPeak > 0) maxDrawdown = Math.max(maxDrawdown, (equityPeak - equity) / equityPeak * 100);
   }
   if (position) {
     const last = data.at(-1);
@@ -647,7 +652,7 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
     trades.push({ type: 'sell', index: data.length - 1, time: last.time, price: last.close, stopPeriod: position.stopPeriod, reason: '回测结束', profit: cash - position.invested, returnPct: (cash / position.invested - 1) * 100, forcedExit: true });
   }
   const sells = trades.filter((trade) => trade.type === 'sell');
-  return { trades, final: cash, profit: cash - initialCash, returnPct: (cash / initialCash - 1) * 100, wins: sells.filter((trade) => trade.profit > 0).length, losses: sells.filter((trade) => trade.profit <= 0).length };
+  return { trades, final: cash, profit: cash - initialCash, returnPct: (cash / initialCash - 1) * 100, maxDrawdownPct: maxDrawdown, wins: sells.filter((trade) => trade.profit > 0).length, losses: sells.filter((trade) => trade.profit <= 0).length };
 }
 
 // 返回当前持仓的止损折线数据，绘图层只负责把 points 交给图表。
