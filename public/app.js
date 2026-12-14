@@ -1,6 +1,18 @@
-import { DEFAULT_CONFIG, calculateSma, calculateDeviation, calculatePivots, calculateBreakthroughs, calculateFarMovingLineRegions, runStrategy as runCoreStrategy, buildStopLine } from './strategy-core.js';
+import { DEFAULT_CONFIG, calculateSma, calculateDeviation, calculatePivots, calculateBreakthroughs, calculateFarMovingLineRegions, runStrategy as runCoreStrategy, buildStopLine, STRATEGIES, getStrategy } from './strategy-core.js';
 const API_BASE = String(globalThis.RUNTIME_CONFIG?.apiBase || '').replace(/\/$/, '');
 const apiUrl = (path) => `${API_BASE}${path}`;
+
+// ---------------- 多策略切换：当前策略决定信号生成与推荐周期 ----------------
+// 观察台策略（含周期联动）；扫描页有独立的 #scan-strategy。事件绑定与初始化在文件末尾执行。
+function currentStrategyDef() {
+  return getStrategy($('#strategy').value);
+}
+function restoreStrategySelection() {
+  const saved = localStorage.getItem('stock-strategy');
+  if (saved && STRATEGIES[saved]) $('#strategy').value = saved;
+  const savedScan = localStorage.getItem('stock-scan-strategy');
+  if (savedScan && STRATEGIES[savedScan]) $('#scan-strategy').value = savedScan;
+}
 const apiFetch = (path, options) => fetch(apiUrl(path), options);
 const RANGE_OPTIONS = [{ days: 30, label: '近 30 天' }, { days: 90, label: '近 90 天' }, { days: 180, label: '近 6 个月' }, { days: 365, label: '近 1 年' }, { days: 730, label: '近 2 年' }, { days: 1095, label: '近 3 年' }, { days: 1825, label: '近 5 年' }, { days: 2920, label: '近 8 年' }, { days: 3650, label: '近 10 年' }, { days: 5000, label: '全部可用' }];
 const rangeDays = () => RANGE_OPTIONS[Number($('#days').value)]?.days || 180;
@@ -404,7 +416,7 @@ function renderTradeLog(trades) {
     if (!buy || buy.type !== 'buy') continue;
     const row = document.createElement('button');
     row.type = 'button'; row.className = 'trade-row';
-    row.innerHTML = `<span>${new Date(buy.time * 1000).toLocaleDateString('zh-CN')}<br><b>买 ${format(buy.price)}</b></span><span>${sell ? `${new Date(sell.time * 1000).toLocaleDateString('zh-CN')}<br><b>卖 ${format(sell.price)} · ${sell.stopPeriod}止损</b>` : '<br><b>持有中</b>'}</span><strong class="${sell && sell.profit >= 0 ? 'profit' : 'loss'}">${sell ? `${sell.profit >= 0 ? '+' : ''}${sell.profit.toFixed(2)}<br>${sell.returnPct.toFixed(2)}%` : '--'}</strong>`;
+    row.innerHTML = `<span>${new Date(buy.time * 1000).toLocaleDateString('zh-CN')}<br><b>买 ${format(buy.price)}</b></span><span>${sell ? `${new Date(sell.time * 1000).toLocaleDateString('zh-CN')}<br><b>卖 ${format(sell.price)}${sell.stopPeriod ? ` · ${sell.stopPeriod}止损` : ''}</b>` : '<br><b>持有中</b>'}</span><strong class="${sell && sell.profit >= 0 ? 'profit' : 'loss'}">${sell ? `${sell.profit >= 0 ? '+' : ''}${sell.profit.toFixed(2)}<br>${sell.returnPct.toFixed(2)}%` : '--'}</strong>`;
     row.addEventListener('click', () => { document.querySelectorAll('.trade-row').forEach((item) => item.classList.remove('selected')); row.classList.add('selected'); const markerStart = i; renderTradeMarkers(mainCtx, currentStrategy.trades, markerStart); });
     container.appendChild(row);
   }
@@ -525,10 +537,11 @@ function getStrategyConfig() {
 
 async function load() {
   const symbol = $('#symbol').value.trim(); const days = rangeDays(); const timeframe = $('#timeframe').value; const button = $('#load');
+  const activeStrategy = currentStrategyDef();
   const timeframeName = { '30m': '30 分钟', day: '日线', week: '周线' }[timeframe] || '30 分钟';
   button.disabled = true; button.textContent = '加载中...'; $('#status').textContent = '正在获取行情';
   try {
-    const response = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&days=${days}&timeframe=${timeframe}`); const result = await response.json();
+    const response = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&days=${activeStrategy.adjustDays(days)}&timeframe=${timeframe}`); const result = await response.json();
     if (!response.ok) throw new Error(result.error || '行情加载失败');
      const data = result.data; currentData = data; document.querySelector('.chart-head h2').textContent = `${timeframeName} K 线`; $('#alert-buy').checked = alertSubscriptions[result.symbol] === true; $('#alert-sell').checked = alertSellSubscriptions[result.symbol] === true; const sma30 = sma(data, 30); const sma150 = sma(data, 150); ma30.setData(sma30); ma150.setData(sma150);
     currentLevels = { 30: findDefenseLevels(data, 30, sma30), 150: findDisplayLevels150(data, sma150) };
@@ -538,7 +551,8 @@ async function load() {
     $('#show-ma150').disabled = !ma150Ready;
     $('#show-ma150').closest('.toggle').classList.toggle('disabled', !ma150Ready);
     drawDefenseLines(mainCtx, 30, currentLevels[30], $('#show-ma30').checked, data); drawDefenseLines(mainCtx, 150, currentLevels[150], $('#show-ma150').checked, data);
-    currentBreakthroughs = calculateBreakthroughs(data, sma150, { config: getStrategyConfig() });
+    // 当前策略生成信号：K均沿用突破逻辑，均线穿越等策略用各自信号生成器（activeStrategy 已在函数开头取得）。
+    currentBreakthroughs = activeStrategy.generateSignals(data, { config: getStrategyConfig() });
     renderCandles(mainCtx, data, currentBreakthroughs);
     currentFarRegions = calculateFarMovingLineRegions(data, sma150);
     drawFarMovingLineRegions(data);
@@ -597,9 +611,9 @@ async function refreshWatchSignals(reload = true) {
   await Promise.all(codes.map(async (code) => {
     try {
        // 策略需要 SMA150 和完整结构，不能用固定 30 天数据刷新。
-       const response = await apiFetch(`/api/klines?symbol=${code}&days=${days}&timeframe=${$('#timeframe').value}`);
+        const response = await apiFetch(`/api/klines?symbol=${code}&days=${currentStrategyDef().adjustDays(days)}&timeframe=${$('#timeframe').value}`);
       if (!response.ok) return;
-       const result = await response.json(); const data = result.data; const sma150 = calculateSma(data, 150); const signals = calculateBreakthroughs(data, sma150, { config: getStrategyConfig() }); const strategy = runCoreStrategy(data, signals, 1, { config: getStrategyConfig() }); const signal = strategy.trades.filter((trade) => trade.type === 'buy').at(-1);
+       const result = await response.json(); const data = result.data; const signals = currentStrategyDef().generateSignals(data, { config: getStrategyConfig() }); const strategy = runCoreStrategy(data, signals, 1, { config: getStrategyConfig() }); const signal = strategy.trades.filter((trade) => trade.type === 'buy').at(-1);
        // 持仓状态：最后一笔是买入且未卖出，记下买入价供持仓面板展示。
        const lastBuyIndex = strategy.trades.findLastIndex((trade) => trade.type === 'buy');
        const lastSellIndex = strategy.trades.findLastIndex((trade) => trade.type === 'sell');
@@ -644,8 +658,8 @@ $('#load').addEventListener('click', load); $('#add-watch').addEventListener('cl
 // 先从服务端恢复自选（换设备也能拿回），再渲染并加载行情。
 restoreWatchlistFromServer().finally(() => { renderWatchlist(); load().then(() => refreshWatchSignals(false)); });
 // 提醒订阅只在启动时同步一次到服务器，renderWatchlist 不再重复请求。
-Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=buy`).catch(() => {}); });
-Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell`).catch(() => {}); });
+Object.keys(alertSubscriptions).filter((code) => alertSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=buy&strategy=${$('#strategy').value}`).catch(() => {}); });
+Object.keys(alertSellSubscriptions).filter((code) => alertSellSubscriptions[code] === true).forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=sell&strategy=${$('#strategy').value}`).catch(() => {}); });
 // ---------------- 持仓面板与批量提醒 ----------------
 
 // 持仓面板：偏离度图右侧空白区，列出持仓（策略持有中或勾选卖点提醒的），逐只勾选卖点提醒。
@@ -667,7 +681,7 @@ function renderPositions() {
     const enabled = event.target.checked;
     alertSellSubscriptions[code] = enabled;
     localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions));
-    try { await apiFetch(`/api/alert-subscription?symbol=${code}&enabled=${enabled}&type=sell`); } catch { alertSellSubscriptions[code] = !enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); input.checked = !enabled; }
+    try { await apiFetch(`/api/alert-subscription?symbol=${code}&enabled=${enabled}&type=sell&strategy=${$('#strategy').value}`); } catch { alertSellSubscriptions[code] = !enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); input.checked = !enabled; }
     renderWatchlist();
   }));
 }
@@ -678,7 +692,7 @@ function enableAllAlerts(type) {
   const storageKey = type === 'sell' ? alertSellStorageKey : alertStorageKey;
   watchlist.forEach((code) => { storage[code] = true; });
   localStorage.setItem(storageKey, JSON.stringify(storage));
-  watchlist.forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=${type}`).catch(() => {}); });
+  watchlist.forEach((code) => { apiFetch(`/api/alert-subscription?symbol=${code}&enabled=true&type=${type}&strategy=${$('#strategy').value}`).catch(() => {}); });
   renderWatchlist();
   renderPositions();
   $('#status').textContent = `已为 ${watchlist.length} 只自选开启${type === 'sell' ? '卖点' : '买点'}邮件提醒`;
@@ -686,9 +700,9 @@ function enableAllAlerts(type) {
 $('#enable-all-buy-alert').addEventListener('click', () => enableAllAlerts('buy'));
 $('#enable-all-sell-alert').addEventListener('click', () => enableAllAlerts('sell'));
 
-$('#alert-buy').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSubscriptions[symbol]; alertSubscriptions[symbol] = enabled; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=buy`); } catch { if (previous === undefined) delete alertSubscriptions[symbol]; else alertSubscriptions[symbol] = previous; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
+$('#alert-buy').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSubscriptions[symbol]; alertSubscriptions[symbol] = enabled; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=buy&strategy=${$('#strategy').value}`); } catch { if (previous === undefined) delete alertSubscriptions[symbol]; else alertSubscriptions[symbol] = previous; localStorage.setItem(alertStorageKey, JSON.stringify(alertSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
 // 卖点提醒独立勾选：买入后开启，出现策略卖点（跌破前低/动态止损）时邮件提醒。
-$('#alert-sell').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSellSubscriptions[symbol]; alertSellSubscriptions[symbol] = enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=sell`); } catch { if (previous === undefined) delete alertSellSubscriptions[symbol]; else alertSellSubscriptions[symbol] = previous; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
+$('#alert-sell').addEventListener('change', async (event) => { const symbol = $('#symbol').value.trim(); const enabled = event.target.checked; const previous = alertSellSubscriptions[symbol]; alertSellSubscriptions[symbol] = enabled; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); renderWatchlist(); try { await apiFetch(`/api/alert-subscription?symbol=${symbol}&enabled=${enabled}&type=sell&strategy=${$('#strategy').value}`); } catch { if (previous === undefined) delete alertSellSubscriptions[symbol]; else alertSellSubscriptions[symbol] = previous; localStorage.setItem(alertSellStorageKey, JSON.stringify(alertSellSubscriptions)); event.target.checked = !enabled; renderWatchlist(); } });
 $('#show-ma30').addEventListener('change', (event) => { saveChartPreferences(); ma30.applyOptions({ visible: event.target.checked }); structure30.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 30, currentLevels[30], event.target.checked, currentData); });
 $('#show-ma150').addEventListener('change', (event) => { saveChartPreferences(); ma150.applyOptions({ visible: event.target.checked }); structure150.applyOptions({ visible: event.target.checked }); drawDefenseLines(mainCtx, 150, currentLevels[150], event.target.checked, currentData); });
 showTrades.addEventListener('change', () => { saveChartPreferences(); renderTradeMarkers(mainCtx, currentStrategy.trades); });
@@ -861,7 +875,7 @@ document.querySelectorAll('#scan-leaders-table th[data-sort]').forEach((th) => {
 async function loadLeaders() {
   $('#scan-stats').textContent = '正在加载龙头名单...';
   try {
-    const response = await apiFetch(`/api/leaders?days=${$('#scan-days').value}`);
+    const response = await apiFetch(`/api/leaders?days=${$('#scan-days').value}&strategy=${$('#scan-strategy').value}`);
     if (!response.ok) throw new Error('加载失败');
     const result = await response.json();
     leadersData = result.results || [];
@@ -940,13 +954,15 @@ async function showScanPreview(code, name) {
   if (previewCache.has(code)) return renderScanPreview(code, name, previewCache.get(code));
   $('#scan-preview-name').textContent = `${name || ''} ${code} · 预览加载中...`;
   try {
-    const response = await apiFetch(`/api/klines?symbol=${code}&days=${$('#scan-days').value}`);
+    // 预览跟随扫描页所选策略与周期。
+    const previewStrategy = getStrategy($('#scan-strategy').value);
+    const response = await apiFetch(`/api/klines?symbol=${code}&days=${previewStrategy.adjustDays($('#scan-days').value)}&timeframe=${previewStrategy.timeframe}`);
     if (!response.ok) throw new Error('加载失败');
     const result = await response.json();
     const data = result.data;
     const sma30 = sma(data, 30);
     const sma150 = sma(data, 150);
-    const signals = calculateBreakthroughs(data, sma150, { config: getStrategyConfig() });
+    const signals = previewStrategy.generateSignals(data, { config: getStrategyConfig() });
     const strategy = runCoreStrategy(data, signals, 1, { config: getStrategyConfig() });
     const bundle = { data, sma30, sma150, signals, strategy, levels30: findDefenseLevels(data, 30, sma30), levels150: findDisplayLevels150(data, sma150) };
     previewCache.set(code, bundle);
@@ -997,7 +1013,7 @@ function startScan(force) {
   localStorage.setItem(scanBoardsKey, JSON.stringify(boards));
   if (force) scanResults = [];
   if (force) { $('#scan-stats').textContent = '正在连接扫描服务...'; $('#scan-start').disabled = true; $('#scan-start').textContent = '扫描中...'; }
-  const source = new EventSource(apiUrl(`/api/scan?force=${force ? 1 : 0}&minReturn=${minReturn}&days=${days}&boards=${boards.join(',')}`));
+  const source = new EventSource(apiUrl(`/api/scan?force=${force ? 1 : 0}&minReturn=${minReturn}&days=${days}&boards=${boards.join(',')}&strategy=${$('#scan-strategy').value}`));
   scanSource = source;
   // 无任务且未点击开始：服务端报告空闲，静默关闭即可。
   source.addEventListener('idle', () => { source.close(); if (scanSource === source) scanSource = null; });
@@ -1051,3 +1067,16 @@ function restoreScanResults() {
 restoreScanResults();
 startScan(false);
 switchTab(localStorage.getItem('stock-active-tab') === 'scan' ? 'scan' : 'observe');
+// 策略选择与切换绑定（放最后：此时 $、load、startScan 等均已定义）。
+restoreStrategySelection();
+$('#strategy').addEventListener('change', () => {
+  const def = currentStrategyDef();
+  localStorage.setItem('stock-strategy', def.id);
+  $('#timeframe').value = def.timeframe;
+  updateTimeframeRanges();
+  load();
+});
+$('#scan-strategy').addEventListener('change', () => {
+  localStorage.setItem('stock-scan-strategy', $('#scan-strategy').value);
+  startScan(true);
+});

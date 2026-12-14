@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const readerScript = fileURLToPath(new URL('./scripts/read_quantdb.py', import.meta.url));
+const root = fileURLToPath(new URL('.', import.meta.url));
 
 function normalizeSymbol(symbol) {
   return symbol.trim().toUpperCase().replace(/^(SH|SZ|BJ)/, '');
@@ -10,7 +11,7 @@ function normalizeSymbol(symbol) {
 
 export function readLocalDaily(symbol, days = 730) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.PYTHON || 'python', [readerScript, normalizeSymbol(symbol), String(days), process.env.QUANTDB_ROOT || 'G:\\data_source\\LightGBM_Alpha300'], { windowsHide: true });
+    const child = spawn(process.env.PYTHON || 'python', [readerScript, normalizeSymbol(symbol), String(days), process.env.QUANTDB_ROOT || join(root, 'data', 'quantdb', '.repo')], { windowsHide: true });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });

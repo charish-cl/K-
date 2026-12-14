@@ -40,7 +40,64 @@ npm start       # 启动后自动打开 http://localhost:3000
 - 悬停任意行 → 底部 K 线预览（与观察台同一套绘制：买卖点、防守位、止损线）
 - 点击行 → 直达观察台深看；一键全部加入自选
 
-## 策略（K均交易法）
+## 策略（可插拔多策略体系）
+
+项目内置两个策略，观察台 / 扫描 / 龙头名单 / 邮件提醒全部按**当前所选策略**运行：
+
+| 策略 | id | 周期 | 规则 |
+| --- | --- | --- | --- |
+| K均转折 | `junxian` | 30 分钟 | 前高突破 + 斜 N 形态 + 动态前低止损 |
+| 均线穿越 | `maCross` | 周线 | 收盘上穿 SMA30（30 周均线）买入、下穿卖出 |
+
+- 观察台顶部"策略"下拉切换（自动联动 K 线周期），扫描页有独立策略下拉——不同策略的达标名单可直接对比
+- 买卖点、交易记录、收益/胜率、持仓面板、标红、邮件提醒对任何策略通用
+
+### 架构：信号生成与回测执行分离
+
+```
+策略层（可插拔）                     执行层（全策略通用）
+STRATEGIES 注册表                    runStrategy 回测状态机
+  └─ generateSignals(data)  →  统一信号格式  →  收益/胜率/交易记录/持仓
+```
+
+### 新增一个策略（三步）
+
+1. 在 `strategy-core.js` 写信号生成函数，输出统一格式的信号数组：
+
+```js
+export function generateMySignals(data, options = {}) {
+  // ...你的买卖规则...
+  return [
+    // 买点：noStop: true 表示该策略不做动态止损，由卖出信号直接平仓
+    { type: 'buy', index, time: data[index].time, source: 'MyRule', pattern: '我的买点', noStop: true },
+    // 卖点：K 均策略需加 rebuildN: true（卖出后等待新 N 结构），信号对策略不加
+    { type: 'sell', index, time: data[index].time, source: 'MyRule', pattern: '我的卖点' },
+  ];
+}
+```
+
+2. 注册到 `STRATEGIES`：
+
+```js
+STRATEGIES.myStrategy = {
+  id: 'myStrategy',
+  name: '我的策略',
+  description: '一句话规则说明',
+  timeframe: '30m',            // 推荐周期：30m / day / week
+  adjustDays: (days) => days,  // 观察天数 → 实际拉取天数（周线策略 ×7）
+  minBars: 350,                // 最少 K 线数（信号预热需求）
+  useStop: false,              // 是否使用动态止损
+  generateSignals: generateMySignals,
+};
+```
+
+3. 在 `public/index.html` 的两个策略下拉（`#strategy`、`#scan-strategy`）各加一个 `<option value="myStrategy">我的策略</option>`。
+
+完成：观察台、扫描、龙头名单、邮件提醒全部自动支持新策略，交易记录/胜率/持仓等下游功能零改动。
+
+> 注意：`strategy-core.js` 在根目录与 `public/` 各有一份（服务端与浏览器各用一份），修改后需同步复制。
+
+### K均转折（junxian）规则
 
 在 30 分钟 K 线上画两条均线：**M30 小线（快）** 和 **M150 大线（慢）**。
 
@@ -52,6 +109,29 @@ npm start       # 启动后自动打开 http://localhost:3000
 - **卖点**：收盘跌破前低（主动卖出）或**动态止损**（止损位随买入后确认的前低上移，只上不下）
 - 全部以**收盘价**为准，长影线不算
 
+### 均线穿越（maCross）规则
+
+周线上收盘价与 SMA30（即 30 周均线）的穿越：**上穿买入、下穿卖出**，信号对平仓（无动态止损）；数据来自本地日线数据集重采样。
+
+### 本地数据集（日线/周线）
+
+日线与周线数据来自 [QuantDB](https://modelscope.cn/datasets/qusong0627/LightGBM_Alpha300)（ModelScope，2016 至今，每月更新），首次使用需要下载：
+
+```bash
+git clone --filter=blob:none --no-checkout --depth 1 https://www.modelscope.cn/datasets/qusong0627/LightGBM_Alpha300.git data/quantdb/.repo
+cd data/quantdb/.repo
+git sparse-checkout init --cone
+git sparse-checkout set 1_kline_data/daily_forward 4_bond_etf/etf_kline
+git checkout   # 触发 LFS 下载（约 460MB，只拉所需子目录）
+cd ../../..
+```
+
+数据集路径可配置（默认项目内 `data/quantdb/.repo`）：
+
+- 环境变量 `QUANTDB_ROOT`（或写入 `.env`，参考 `.env.example`）指向任意本地目录
+- 数据集每月更新：`cd data/quantdb/.repo && git pull` 增量拉取
+
+另需 Python 环境（`read_quantdb.py` 依赖 `pyarrow`）：`pip install pyarrow`。
 ## 数据源
 
 | 用途 | 数据源 | 说明 |

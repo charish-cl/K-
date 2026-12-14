@@ -59,8 +59,8 @@ body[data-view-layout="stacked"] .watchlist { position: static; margin-bottom: 1
 .dashboard { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) 255px; gap: 12px; }
 .dashboard > .quote-strip { grid-column: 1 / -1; }
 .dashboard > .chart-card { grid-column: 1; grid-row: 2; margin-top: 0; align-self: start; }
-/* 交易卡片高度与 K 线卡片对齐（同款 clamp + 头脚 118px），超出部分卡内滚动，行高不再被拉长。 */
-.dashboard > .trade-card { grid-column: 2; grid-row: 2; margin-top: 0; align-self: start; position: sticky; top: 18px; max-height: calc(clamp(430px, 100vh - 430px, 760px) + 118px); overflow-y: auto; }
+/* 交易卡片固定在布局位置（不随页面滚动悬浮），高度对齐 K 线卡片，超出部分卡内滚动。 */
+.dashboard > .trade-card { grid-column: 2; grid-row: 2; margin-top: 0; align-self: start; max-height: calc(clamp(430px, 100vh - 430px, 760px) + 118px); overflow-y: auto; }
 .dashboard > .deviation-card { grid-column: 1 / -1; }
 .watchlist { position: sticky; top: 18px; padding: 14px 12px; background: #151b1e; border: 1px solid #293337; border-radius: 8px; }
 .watchlist-head { display: block; padding-bottom: 12px; border-bottom: 1px solid #293337; }

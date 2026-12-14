@@ -24,6 +24,7 @@
       <div><p class="eyebrow">INTRADAY LENS</p><h1>把每一次转折<br><em>放大看清</em></h1><p class="intro">用均线与波段高低点，快速观察价格结构。</p></div>
       <div class="controls">
         <label>股票代码<input id="symbol" value="600519" maxlength="6" inputmode="numeric"></label>
+         <label>策略<select id="strategy"><option value="junxian" selected>K均转折</option><option value="maCross">均线穿越</option></select></label>
          <label class="range-control">观察范围<input id="days" type="range" min="0" max="9" step="1" value="2"><output id="days-label">近 6 个月</output></label>
          <label>级别<select id="timeframe"><option value="30m" selected>30 分钟</option><option value="day">日线</option><option value="week">周线</option></select></label><div class="view-settings"><button id="view-settings-toggle" type="button" aria-expanded="false">视图 ⚙</button><div id="view-settings-panel" class="view-settings-panel" hidden><strong>视图布局</strong><label>密度<select id="view-density"><option value="compact">紧凑</option><option value="normal" selected>标准</option><option value="roomy">宽松</option></select></label><span class="view-settings-title">显示模块</span><label><input type="checkbox" data-view-module="watchlist" checked> 自选列表</label><label><input type="checkbox" data-view-module="quote" checked> 行情摘要</label><label><input type="checkbox" data-view-module="chart" checked> K 线图</label><label><input type="checkbox" data-view-module="trades" checked> 交易记录 / 自选组合</label><label><input type="checkbox" data-view-module="deviation" checked> 均线偏离度</label><label><input type="checkbox" data-view-module="structure" checked> 结构形状</label></div></div>
          <button id="view-layout-reset" class="view-layout-reset" type="button">重置布局</button><button id="load">加载行情 <span>↗</span></button>
@@ -46,6 +47,7 @@
         </div>
         <div class="scan-boards">
           <span class="scan-boards-label">板块</span>
+          <label>策略<select id="scan-strategy"><option value="junxian" selected>K均转折</option><option value="maCross">均线穿越</option></select></label>
           <label class="board-toggle"><input type="checkbox" value="SH_MAIN" checked><span>沪主板</span></label>
           <label class="board-toggle"><input type="checkbox" value="SZ_MAIN" checked><span>深主板</span></label>
           <label class="board-toggle"><input type="checkbox" value="CHINEXT"><span>创业板</span></label>

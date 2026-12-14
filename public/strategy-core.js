@@ -561,8 +561,8 @@ export function calculateSignals(data, sma150, options = {}) {
       const secondarySell = calculateSellSignal(data, index, low30, { config, pattern: '次级别前低突破' });
       // 次级别买点的初始止损使用最近 30 前低。
       if (secondaryBuy) signals.push({ ...secondaryBuy, recent: data[index].time >= recentSince, stopPeriod: secondary, initialStop: low30?.value ?? data[index].low });
-      // 主动卖点不需要初始止损字段。
-      if (secondarySell) signals.push({ ...secondarySell, recent: data[index].time >= recentSince });
+      // 主动卖点不需要初始止损字段；rebuildN 标记卖出后需等待新 N（K 均专属）。
+      if (secondarySell) signals.push({ ...secondarySell, recent: data[index].time >= recentSince, rebuildN: true });
     }
   }
   // 同一根 K 线、同一方向、同一级别只保留一条信号，并按时间排序。
@@ -573,6 +573,63 @@ export function calculateSignals(data, sma150, options = {}) {
 export function calculateBreakthroughs(data, sma150, options = {}) {
   // 保留旧函数名，避免现有网页和回测入口立即失效。
   return calculateSignals(data, sma150, options);
+}
+
+// ---------------- 策略注册表：可插拔的多策略体系 ----------------
+// 每个策略只负责"生成信号"，回测执行（runStrategy）与全部下游展示通用。
+// 新增策略三步：写 generateSignals → 注册到 STRATEGIES → 前端/扫描即可切换。
+
+// 均线穿越策略：收盘上穿均线买入、下穿卖出；信号对平仓，无动态止损。
+// 默认在周线上用 SMA30（即"30 周均线"），maPeriod 可调。
+export function generateMaCrossSignals(data, options = {}) {
+  const period = Number(options.maPeriod) || 30;
+  const average = calculateSma(data, period);
+  if (!average.length) return [];
+  const signals = [];
+  for (let index = 1; index < data.length; index += 1) {
+    const line = average[index - period + 1];
+    const prevLine = average[index - 1 - period + 1];
+    if (!line || !prevLine) continue;
+    const prevAbove = data[index - 1].close > prevLine.value;
+    const nowAbove = data[index].close > line.value;
+    if (!prevAbove && nowAbove) signals.push({ type: 'buy', index, time: data[index].time, source: `SMA${period}`, period, pattern: `上穿SMA${period}`, neckline: line.value, noStop: true });
+    else if (prevAbove && !nowAbove) signals.push({ type: 'sell', index, time: data[index].time, source: `SMA${period}`, period, pattern: `下穿SMA${period}`, neckline: line.value });
+  }
+  return signals;
+}
+
+export const STRATEGIES = {
+  junxian: {
+    id: 'junxian',
+    name: 'K均转折',
+    description: '前高突破 + 斜N形态 + 动态前低止损（30 分钟 K 线）',
+    timeframe: '30m',
+    // 观察范围（天）直接对应 K 线窗口。
+    adjustDays: (days) => days,
+    // 最少 K 线数：SMA150 + 结构确认需要。
+    minBars: 350,
+    useStop: true,
+    generateSignals(data, options) {
+      return calculateSignals(data, calculateSma(data, 150), options);
+    },
+  },
+  maCross: {
+    id: 'maCross',
+    name: '均线穿越',
+    description: '收盘上穿均线买入、下穿卖出（默认周线 SMA30，可调 maPeriod）',
+    timeframe: 'week',
+    // 周线策略：观察天数 × 7 得日线拉取范围（180 天 → 约 26 周），至少 90 周。
+    adjustDays: (days) => Math.max(days * 7, 630),
+    minBars: 45,
+    useStop: false,
+    generateSignals(data, options) {
+      return generateMaCrossSignals(data, options);
+    },
+  },
+};
+
+export function getStrategy(id) {
+  return STRATEGIES[id] || STRATEGIES.junxian;
 }
 
 // 运行交易状态机：普通卖出由动态止损负责，特殊 30 前低突破可主动卖出。
@@ -594,7 +651,7 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
   for (let index = 0; index < data.length; index += 1) {
     const candle = data[index];
     const signalsAtIndex = signals.filter((signal) => signal.index === index);
-    if (position) {
+    if (position && !position.noStop) {
       // 只使用当前 K 线之前已经确认的前低，不能使用当前 K 线刚确认的结构点。
       const stopBeforeCandle = calculateStopLevel(data, position.entryIndex, index - 1, position.stop, position.stopPeriod, { ...options, pivots: getCachedPivots(position.stopPeriod) });
       // 动态止损必须是当前收盘价向下突破已存在的前低，影线触碰不卖出。
@@ -619,10 +676,11 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
     if (position && activeSell) {
       const exit = candle.close;
       cash = position.shares * exit;
-      trades.push({ type: 'sell', index, time: candle.time, price: exit, stopPeriod: activeSell.period || 30, reason: `${activeSell.period || 30}突破前低`, profit: cash - position.invested, returnPct: (cash / position.invested - 1) * 100 });
+      trades.push({ type: 'sell', index, time: candle.time, price: exit, stopPeriod: activeSell.period ?? null, reason: activeSell.pattern || activeSell.reason || '信号卖出', profit: cash - position.invested, returnPct: (cash / position.invested - 1) * 100 });
       position = null;
       secondaryStopBreakCount = 0;
-      mustBuildNewN = true;
+      // 卖出后等待新的完整 N 结构只适用于 K 均策略；均线穿越等信号对策略直接允许下一次买入。
+      mustBuildNewN = activeSell.rebuildN === true;
       lastExitIndex = index;
     }
     // 卖出后只接受完整新 N：前高、前低1、前低2 都必须形成于上次卖出之后。
@@ -636,9 +694,10 @@ export function runStrategy(data, signals, initialCash = 1, options = {}) {
         && signal.low2?.index > lastExitIndex;
     });
     if (!position && buy) {
-      position = { entryIndex: index, shares: cash / candle.close, invested: cash, stop: buy.initialStop, stopPeriod: buy.stopPeriod };
+      // noStop（均线穿越等信号对策略）不启用动态止损；K 均信号沿用原止损结构。
+      position = { entryIndex: index, shares: cash / candle.close, invested: cash, stop: buy.initialStop ?? 0, stopPeriod: buy.stopPeriod ?? null, noStop: buy.noStop === true || !buy.stopPeriod };
       secondaryStopBreakCount = 0;
-      trades.push({ type: 'buy', index, time: candle.time, price: candle.close, source: buy.source, pattern: buy.pattern, stopPeriod: buy.stopPeriod, initialStop: buy.initialStop });
+      trades.push({ type: 'buy', index, time: candle.time, price: candle.close, source: buy.source, pattern: buy.pattern, stopPeriod: buy.stopPeriod ?? null, initialStop: buy.initialStop });
       // 新 N 已经完成，允许这笔交易正常持有。
       mustBuildNewN = false;
     }
